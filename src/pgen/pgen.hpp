@@ -82,6 +82,7 @@ class ProblemGenerator {
   void Z4cLinearWave(ParameterInput *pin, const bool restart);
   void Z4cCTTRelax(ParameterInput *pin, const bool restart);
   void Z4cSpeckCartReader(ParameterInput *pin, const bool restart);
+  void Z4cFinalizeImportedAdm(ParameterInput *pin);
   // Generic error output function (using difference u0-u1)
   void OutputErrors(ParameterInput *pin, Mesh *pm);
 
