@@ -48,6 +48,12 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
   fixed_metric = pin->GetOrAddBoolean("boltzmann", "fixed_metric", false);
   if (fixed_metric && backreaction)
     throw std::invalid_argument("a prescribed metric requires boltzmann/backreaction=false");
+  timestep_floor = pin->GetOrAddReal("boltzmann", "timestep_floor", 0.);
+  if (!(timestep_floor >= 0 && timestep_floor < 1))
+    throw std::invalid_argument("boltzmann/timestep_floor must lie in [0,1)");
+  if (timestep_floor > 0 && transport_order != 4)
+    throw std::invalid_argument(
+        "boltzmann/timestep_floor relies on the FV4 donor caps (transport_order=4)");
   nmu = nmu_half * (sign == "both" ? 2 : 1);
   mu_min = sign == "prograde" ? 0 : -1;
   nang = nmu * npsi;
@@ -296,7 +302,21 @@ void RingHistory(HistoryData* data, Mesh* mesh) {
       KOKKOS_LAMBDA(int m, int n, int j, int i, Real& local) {
         local = fmin(local, state(m, n, 0, j, i));
       }, Kokkos::Min<Real>(minimum));
-  data->nhist = 7;
+  data->nhist = 13;
+  // The photon step bound over every bin, the bound actually applied, and the
+  // phase cell that sets the former. Ranks that do not own it report lowest().
+  data->label[7] = "dt_all_bins";
+  data->hdata[7] = matter->dt_all_bins;
+  data->reduction[7] = HistoryData::Reduction::min;
+  data->label[8] = "dt_occupied";
+  data->hdata[8] = matter->dtnew;
+  data->reduction[8] = HistoryData::Reduction::min;
+  const char* const where[4] = {"limit_rho", "limit_z", "limit_mu", "limit_psi"};
+  for (int k = 0; k < 4; ++k) {
+    data->label[9 + k] = where[k];
+    data->hdata[9 + k] = matter->limiter[k];
+    data->reduction[9 + k] = HistoryData::Reduction::max;
+  }
   data->label[6] = "min_photon";
   data->hdata[6] = minimum;
   data->reduction[6] = HistoryData::Reduction::min;

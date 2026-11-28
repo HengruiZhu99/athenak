@@ -34,7 +34,8 @@ TaskStatus Boltzmann::AcceptedStress(Driver* driver, int stage) {
   auto status = GeometryAndStress(driver, stage);
   // Store the CFL bound of the accepted metric, as on a checkpoint restart.
   // Its characteristic fields are reused by the next first-stage flux.
-  if (transport_order == 4 && !fixed_metric)
+  // On a prescribed metric only an occupancy-dependent bound changes in time.
+  if (transport_order == 4 && (!fixed_metric || timestep_floor > 0))
     return FluxesFourth(driver, 0);
   return status;
 }

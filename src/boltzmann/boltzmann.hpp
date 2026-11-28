@@ -48,6 +48,12 @@ class Boltzmann {
   // Per-ordinate angle averages of (1, n_a, n_a n_b), in Tmunu order.
   DvceArray2D<Real> weights;
   Real escaped = 0, escaped_j = 0, work = 0;
+  // Bins below this fraction of the peak ordinate do not constrain the step.
+  // Zero keeps every phase cell in the bound.
+  Real timestep_floor = 0;
+  // Step bound over every bin, and the phase cell (rho,z,mu,psi) that sets it
+  // on the owning rank.
+  Real dt_all_bins = 0, limiter[4] = {};
   void Ghosts(bool coarse_only = false);
   void ReflectEquatorialFlux();
 

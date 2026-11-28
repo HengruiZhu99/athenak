@@ -1,3 +1,4 @@
+#include <cstdint>
 #include <limits>
 
 #include "boltzmann/boltzmann.hpp"
@@ -30,6 +31,72 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
             blocks = pack->nmb_thispack;
   const Real start = mu_min, dm = dmu, dp = dpsi;
   const bool ssp4 = driver->integrator == "ssprk104";
+  using PhasePolicy = Kokkos::MDRangePolicy<DevExeSpace,
+      Kokkos::Rank<4, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>;
+  using Location = Kokkos::MaxLoc<Real, std::int64_t>;
+  // The accepted metric sets the next timestep. With an occupancy floor the
+  // bound also follows the radiation, including on a prescribed metric.
+  const bool rebuild = !speed_cache_valid;
+  const bool bound_step = rebuild ? (stage == 0 || fixed_metric)
+                                  : (stage == 0 && timestep_floor > 0);
+  const auto intensity = u;
+  const std::int64_t ni = intensity.extent_int(4), nj = intensity.extent_int(3);
+  // The donor caps below keep every Euler stage positive and conservative for
+  // any step. The step therefore only has to resolve the bins that carry the
+  // radiation: a phase cell whose mean is below a fixed fraction of the peak
+  // ordinate has its outflow capped instead of setting the step.
+  Real threshold = -1;
+  if (bound_step && timestep_floor > 0) {
+    Real peak = 0;
+    Kokkos::parallel_reduce("FV4 peak ordinate", PhasePolicy(
+        {0, 0, b.js, b.is}, {blocks, count, b.je + 1, b.ie + 1}, {1, 1, 4, 32}),
+        KOKKOS_LAMBDA(int m, int n, int j, int i, Real& largest) {
+          largest = fmax(largest, intensity(m, n, 0, j, i));
+        }, Kokkos::Max<Real>(peak));
+#if MPI_PARALLEL_ENABLED
+    MPI_Allreduce(MPI_IN_PLACE, &peak, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
+#endif
+    threshold = timestep_floor * peak;
+  }
+  // Interior phase cell: raise the bound over occupied bins and over all bins.
+  const auto step_bound = KOKKOS_LAMBDA(int m, int n, int j, int i, Real total,
+                                        Real& largest, Location::value_type& all) {
+    PhaseCell p{i, j, n / sectors, n % sectors};
+    Real h[2] = {sz(m).dx1, sz(m).dx2};
+    const Real mean = intensity(m, n, 0, j, i);
+    Real rate = multilevel ? total * normalization / .99 : total;
+    Real occupied = mean > threshold ? rate : 0;
+    if (multilevel) {
+      for (int side = 0; side < 4; ++side) {
+        const bool on_face = side == 0   ? i == b.is
+                             : side == 1 ? i == b.ie
+                             : side == 2 ? j == b.js
+                                         : j == b.je;
+        if (!on_face) continue;
+        if (!HasCoarserFace(neighbors, m, side, levels(m))) continue;
+        const int d = side / 2;
+        const auto face = p.Shift(d, side % 2, sectors);
+        // Parent width is twice this fine width. Keep a smooth inflow
+        // below its reserved share without an extra MPI exchange.
+        const Real inflow = fabs(face.Read(a[d], m, sectors)) /
+                            (.99 * 2 * h[d] * reflux_share);
+        rate = fmax(rate, inflow);
+        // The coarse donor lies across the face, in this block's ghosts.
+        const auto donor = p.Shift(d, side % 2 ? 1 : -1, sectors);
+        if (fmax(mean, donor.Read(intensity, m, sectors)) > threshold)
+          occupied = fmax(occupied, inflow);
+      }
+    }
+    largest = fmax(largest, occupied);
+    if (rate > all.val) {
+      all.val = rate;
+      all.loc = ((static_cast<std::int64_t>(m) * count + n) * nj + j) * ni + i;
+    }
+  };
+  Real maxrate = 0;
+  Location::value_type every;
+  every.val = 0;
+  every.loc = 0;
   if (!speed_cache_valid) {
     for (int d = 0; d < 2; ++d) {
       const int di = d == 0, dj = d == 1;
@@ -72,8 +139,6 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
             a[d](m, n, 0, j, i) = faces(m, d, j, i).Speed(dir);
           });
     }
-    using PhasePolicy = Kokkos::MDRangePolicy<DevExeSpace,
-        Kokkos::Rank<4, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>;
     // Nearby angles reuse the same geometry, while neighboring radial cells
     // occupy contiguous addresses in each output ordinate.
     Kokkos::parallel_for(
@@ -118,45 +183,57 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
     };
     // Only the accepted metric sets the next timestep. At intermediate stages
     // retain every donor budget and evaluate the volume source directly.
-    if (stage != 0 && !fixed_metric) {
+    if (!bound_step) {
       Kokkos::parallel_for("FV4 stage donor budgets", budget_cells,
           KOKKOS_LAMBDA(int m, int n, int j, int i) { cell_budget(m, n, j, i); });
       source_free = false;
     } else {
-      Real maxrate = 0, maxsource = 0;
+      Real maxsource = 0;
       Kokkos::parallel_reduce("FV4 outgoing flux budgets", budget_cells,
-          KOKKOS_LAMBDA(int m, int n, int j, int i, Real& largest, Real& sink) {
+          KOKKOS_LAMBDA(int m, int n, int j, int i, Real& largest, Real& sink,
+                        Location::value_type& all) {
             const Real total = cell_budget(m, n, j, i);
             sink = fmax(sink, fabs(a[4](m, n, 0, j, i)));
-            PhaseCell p{i, j, n / sectors, n % sectors};
-            Real h[2] = {sz(m).dx1, sz(m).dx2};
-            if (j >= b.js && j <= b.je && i >= b.is && i <= b.ie) {
-              largest =
-                  fmax(largest, multilevel ? total * normalization / .99 : total);
-              if (multilevel) {
-                for (int side = 0; side < 4; ++side) {
-                  const bool on_face = side == 0   ? i == b.is
-                                       : side == 1 ? i == b.ie
-                                       : side == 2 ? j == b.js
-                                                   : j == b.je;
-                  if (!on_face) continue;
-                  if (!HasCoarserFace(neighbors, m, side, levels(m))) continue;
-                  const int d = side / 2;
-                  const auto face = p.Shift(d, side % 2, sectors);
-                  // Parent width is twice this fine width. Keep a smooth inflow
-                  // below its reserved share without an extra MPI exchange.
-                  largest = fmax(largest, fabs(face.Read(a[d], m, sectors)) /
-                                              (.99 * 2 * h[d] * reflux_share));
-                }
-              }
-            }
+            if (j >= b.js && j <= b.je && i >= b.is && i <= b.ie)
+              step_bound(m, n, j, i, total, largest, all);
           },
-          Kokkos::Max<Real>(maxrate), Kokkos::Max<Real>(maxsource));
+          Kokkos::Max<Real>(maxrate), Kokkos::Max<Real>(maxsource), Location(every));
       source_free = maxsource == 0;
       if (source_free) Kokkos::deep_copy(DevExeSpace(), source, 0.);
-      dtnew = (ssp4 ? 6 : 1) / fmax(maxrate, std::numeric_limits<Real>::min());
     }
     speed_cache_valid = true;
+  } else if (bound_step) {
+    // Same characteristics, new occupancy: reuse the stored donor budgets.
+    Kokkos::parallel_reduce("FV4 occupied flux budgets", PhasePolicy(
+        {0, 0, b.js, b.is}, {blocks, count, b.je + 1, b.ie + 1}, {1, 1, 4, 32}),
+        KOKKOS_LAMBDA(int m, int n, int j, int i, Real& largest,
+                      Location::value_type& all) {
+          const Real budget = inv(m, n, 0, j, i);
+          step_bound(m, n, j, i, budget > 0 ? 1 / budget : 0, largest, all);
+        }, Kokkos::Max<Real>(maxrate), Location(every));
+  }
+  if (bound_step) {
+    const Real tiny = std::numeric_limits<Real>::min();
+    dtnew = (ssp4 ? 6 : 1) / fmax(maxrate, tiny);
+    Real global = every.val;
+#if MPI_PARALLEL_ENABLED
+    MPI_Allreduce(MPI_IN_PLACE, &global, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
+#endif
+    dt_all_bins = (ssp4 ? 6 : 1) / fmax(global, tiny);
+    for (auto& value : limiter) value = std::numeric_limits<Real>::lowest();
+    if (every.val == global && global > 0) {
+      std::int64_t index = every.loc;
+      const int i = index % ni;
+      index /= ni;
+      const int j = index % nj;
+      index /= nj;
+      const int n = index % count, m = index / count;
+      const auto& size = pack->pmb->mb_size.h_view(m);
+      limiter[0] = size.x1min + (i - b.is + 0.5) * size.dx1;
+      limiter[1] = size.x2min + (j - b.js + 0.5) * size.dx2;
+      limiter[2] = start + (n / sectors + 0.5) * dm;
+      limiter[3] = (n % sectors + 0.5) * dp;
+    }
   }
   if (!stage) return TaskStatus::complete;
   speed_cache_valid = fixed_metric;
