@@ -54,6 +54,13 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
     throw std::invalid_argument("boltzmann/moment_order must be 2 or 4");
   timestep_floor = pin->GetOrAddReal("boltzmann", "timestep_floor", 0.);
   cap_scale = pin->GetOrAddReal("boltzmann", "cap_scale", 1.);
+  const auto latitude = pin->GetOrAddString("boltzmann", "latitude", "mu");
+  if (latitude != "mu" && latitude != "theta")
+    throw std::invalid_argument("boltzmann/latitude must be mu or theta");
+  theta_latitude = latitude == "theta";
+  if (theta_latitude && (transport_order != 4 || moment_order != 4))
+    throw std::invalid_argument(
+        "boltzmann/latitude=theta needs transport_order=4 and moment_order=4");
   if (!(timestep_floor >= 0 && timestep_floor < 1))
     throw std::invalid_argument("boltzmann/timestep_floor must lie in [0,1)");
   if (timestep_floor > 0 && transport_order != 4)
@@ -91,6 +98,24 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
     for (auto& a : polar_flux_weights)
       a = DvceArray5D<Real>("polar flux coefficient", cap, nang, 1, nj, ni);
     inverse_budget = DvceArray5D<Real>("boltzmann donor budget", cap, nang, 1, nj, ni);
+    if (theta_latitude) {
+      for (auto* set : {&latitude_x1, &latitude_x2, &latitude_source})
+        for (auto& a : *set)
+          a = DvceArray5D<Real>("latitude product coefficient", cap, nang, 1, nj, ni);
+      // Mu faces at the lower edge of each band, for both upwind stencils. The
+      // starts repeat PhaseFace::Reconstruct, sliding inside the hemisphere.
+      latitude_faces = DvceArray3D<Real>("theta face weights", nmu, 2, 5);
+      auto faces = Kokkos::create_mirror_view(latitude_faces);
+      for (int band = 0; band < nmu; ++band) {
+        const int k = band % nmu_half;
+        for (int side = 0; side < 2; ++side) {
+          const int first = std::max(-k, std::min(side ? -2 : -3, nmu_half - k - 5));
+          const auto face = MakeLatitudeFace(band, first, mu_min, dmu);
+          for (int s = 0; s < 5; ++s) faces(band, side, s) = face.w[s];
+        }
+      }
+      Kokkos::deep_copy(latitude_faces, faces);
+    }
   }
   u = DvceArray5D<Real>("boltzmann_u", cap, nang, 1, nj, ni);
   accumulator = DvceArray5D<Real>("boltzmann_u1", cap, nang, 1, nj, ni);
@@ -155,6 +180,33 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
     }
     Kokkos::deep_copy(weight_slopes, d);
   }
+  if (theta_latitude) {
+    // Each stress weight is a band function A(mu) times a sector mean B. Its
+    // band-mean product with the intensity integrates A against the theta cubic
+    // of the four neighbouring band means at the polar Gauss nodes.
+    latitude_moments = DvceArray3D<Real>("theta stress weights", nang, 10, 4);
+    auto lat = Kokkos::create_mirror_view(latitude_moments);
+    for (int n = 0; n < nang; ++n) {
+      const auto rule = MakePolarQuadrature(n / npsi, nmu_half, mu_min, dmu);
+      const Real a = (n % npsi) * dpsi, bphi = a + dpsi;
+      const Real c = (sin(bphi) - sin(a)) / dpsi, sn = (cos(a) - cos(bphi)) / dpsi;
+      const Real c2 = 0.5 + (sin(2 * bphi) - sin(2 * a)) / (4 * dpsi);
+      const Real cs = (cos(2 * a) - cos(2 * bphi)) / (4 * dpsi);
+      const Real sector[10] = {c2, cs, c, 1 - c2, sn, 1, 1, c, sn, 1};
+      for (int l = 0; l < 10; ++l)
+        for (int s = 0; s < 4; ++s) {
+          Real sum = 0;
+          for (int q = 0; q < 4; ++q) {
+            const Real mu = rule.mu[q], sq = sqrt(fmax(0., 1 - mu * mu));
+            const Real band[10] = {sq * sq, sq * sq, mu * sq, sq * sq, mu * sq,
+                                   mu * mu, 1,       sq,      sq,      mu};
+            sum += rule.weight[q] * rule.basis[q][s] * band[l];
+          }
+          lat(n, l, s) = sector[l] * sum;
+        }
+    }
+    Kokkos::deep_copy(latitude_moments, lat);
+  }
 }
 
 Boltzmann::~Boltzmann() { delete boundary; }
@@ -177,6 +229,9 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
   const bool covariance = moment_order == 4;
   const auto dw = weight_slopes;
   const int hemisphere = nmu_half, sectors = npsi;
+  const bool theta = theta_latitude;
+  const auto rules = polar_rules;
+  const auto lat = latitude_moments;
   par_for(
       "boltzmann cell moments", DevExeSpace(), 0, last, b.js - 1, b.je + 1, b.is - 1, b.ie + 1,
       KOKKOS_LAMBDA(int m, int j, int i) {
@@ -201,9 +256,26 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
                 0.5 * (state(m, band * sectors + (sector + 1) % sectors, 0, j, i) -
                        state(m, band * sectors + (sector + sectors - 1) % sectors, 0, j, i));
             const Real scale = domega / (12 * g.frame.volume);
-            for (int l = 0; l < 10; ++l)
-              if (l != 6)
-                avg[l] += scale * (slope_mu * dw(n, 0, l) + slope_psi * dw(n, 1, l));
+            if (theta) {
+              // Replace the bin-mean product and its mu covariance by the theta
+              // cubic; the energy (l = 6) is the exact sum of bin means.
+              const int first = n + rules(band).offset * sectors;
+              const Real f[4] = {state(m, first, 0, j, i), state(m, first + sectors, 0, j, i),
+                                 state(m, first + 2 * sectors, 0, j, i),
+                                 state(m, first + 3 * sectors, 0, j, i)};
+              const Real mean = state(m, n, 0, j, i);
+              for (int l = 0; l < 10; ++l)
+                if (l != 6) {
+                  Real product = 0;
+                  for (int s = 0; s < 4; ++s) product += lat(n, l, s) * f[s];
+                  avg[l] += domega / g.frame.volume * (product - mean * w(n, l)) +
+                            scale * slope_psi * dw(n, 1, l);
+                }
+            } else {
+              for (int l = 0; l < 10; ++l)
+                if (l != 6)
+                  avg[l] += scale * (slope_mu * dw(n, 0, l) + slope_psi * dw(n, 1, l));
+            }
           }
           if (fourth) {
             // Broad isotropic populations can occupy thousands of similar bins.

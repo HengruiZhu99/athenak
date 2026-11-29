@@ -67,5 +67,58 @@ inline PolarQuadrature MakePolarQuadrature(int band, int hemisphere, Real start,
   }
   return rule;
 }
+
+// Value at the lower cosine edge of `band` of the quartic in theta whose
+// sin(theta)-weighted means match bands band+first .. band+first+4. A smooth
+// distribution on the sphere is smooth in theta at the pole, where it has
+// sqrt(1-mu) terms that a quartic in mu cannot represent.
+struct LatitudeFace {
+  Real w[5];
+};
+inline LatitudeFace MakeLatitudeFace(int band, int first, Real start, Real dm) {
+  constexpr double nodes[] = {-0.9602898564975363, -0.7966664774136267, -0.5255324099163290,
+                              -0.1834346424956498, 0.1834346424956498,  0.5255324099163290,
+                              0.7966664774136267,  0.9602898564975363};
+  constexpr double weights[] = {0.1012285362903763, 0.2223810344533745, 0.3137066458778873,
+                                0.3626837833783620, 0.3626837833783620, 0.3137066458778873,
+                                0.2223810344533745, 0.1012285362903763};
+  auto edge = [&](int k) {
+    return std::acos(std::clamp<double>(start + k * dm, -1., 1.));
+  };
+  const double face = edge(band);
+  const double scale = (edge(band + first) - edge(band + first + 5)) / 5;
+  // Transposed moment matrix: row l holds the means of x^l over the five bands.
+  double matrix[5][6]{};
+  for (int s = 0; s < 5; ++s) {
+    const int b = band + first + s;
+    const double lo = edge(b + 1), hi = edge(b);
+    double norm = 0;
+    for (int q = 0; q < 8; ++q) {
+      const double theta = (lo + hi + (hi - lo) * nodes[q]) / 2;
+      const double w = weights[q] * std::sin(theta), x = (theta - face) / scale;
+      norm += w;
+      for (int l = 0; l < 5; ++l) matrix[l][s] += w * std::pow(x, l);
+    }
+    for (int l = 0; l < 5; ++l) matrix[l][s] /= norm;
+  }
+  // Solve M^T y = e_0: y are the weights of the band means in the face value.
+  matrix[0][5] = 1;
+  for (int l = 0; l < 5; ++l) {
+    int pivot = l;
+    for (int i = l + 1; i < 5; ++i)
+      if (std::abs(matrix[i][l]) > std::abs(matrix[pivot][l])) pivot = i;
+    for (int j = 0; j < 6; ++j) std::swap(matrix[l][j], matrix[pivot][j]);
+    const double diag = matrix[l][l];
+    for (int j = l; j < 6; ++j) matrix[l][j] /= diag;
+    for (int i = 0; i < 5; ++i)
+      if (i != l) {
+        const double factor = matrix[i][l];
+        for (int j = l; j < 6; ++j) matrix[i][j] -= factor * matrix[l][j];
+      }
+  }
+  LatitudeFace result{};
+  for (int s = 0; s < 5; ++s) result.w[s] = matrix[s][5];
+  return result;
+}
 }  // namespace boltzmann
 #endif

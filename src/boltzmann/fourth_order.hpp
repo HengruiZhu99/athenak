@@ -47,6 +47,9 @@ struct PhaseCell {
 struct PhaseFace {
   int d, m, hemisphere, sectors;
   DvceArray5D<Real> state, speed;
+  // Theta latitude rule: mu-face weights (band, upwind side, stencil). Empty
+  // for the uniform quartic in mu.
+  DvceArray3D<Real> latitude;
 
   KOKKOS_INLINE_FUNCTION Real Mean(PhaseCell p) const {
     const Real right = p.Read(state, m, sectors);
@@ -60,7 +63,15 @@ struct PhaseFace {
     int start = velocity >= 0 ? -3 : -2;
     if (d == 2) {
       int k = p.band % hemisphere;
+      const int side = start == -3 ? 0 : 1;
       start = Kokkos::max(-k, Kokkos::min(start, hemisphere - k - 5));
+      if (latitude.extent(0) > 0) {
+        Real result = 0;
+        for (int k5 = 0; k5 < 5; ++k5)
+          result += latitude(p.band, side, k5) *
+                    p.Shift(d, start + k5, sectors).Read(state, m, sectors);
+        return result;
+      }
     }
     // Integral-constrained quartic evaluated at the common face. Latitude
     // stencils slide into the same hemisphere at its two zero-flux boundaries.

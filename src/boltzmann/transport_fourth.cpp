@@ -19,6 +19,9 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
   const auto parent = coarse;
   const auto rules = polar_rules;
   const auto polar = polar_flux_weights;
+  const bool theta = theta_latitude;
+  const auto lat_source = latitude_source;
+  const auto lat_faces = latitude_faces;
   const bool multilevel = pack->pmesh->multilevel;
   const auto neighbors = pack->pmb->nghbr.d_view;
   const auto levels = pack->pmb->mb_lev.d_view;
@@ -128,12 +131,30 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
             f.killing_norm = (sz(m).x1min + (i - b.is + 0.5 * dj) * sz(m).dx1) *
                              frame.co[2][2];
           });
+      const auto lat = d == 0 ? latitude_x1 : latitude_x2;
       par_for(
           "FV4 spatial face characteristics", DevExeSpace(), 0, blocks - 1, 0,
           count - 1, b.js - 1, b.je + 1 + dj, b.is - 1, b.ie + 1 + di,
           KOKKOS_LAMBDA(int m, int n, int j, int i) {
             Real mu = start + (n / sectors + 0.5) * dm,
                  psi = (n % sectors + 0.5) * dp;
+            if (theta) {
+              // Band mean of the face speed and its in-band latitude weights.
+              const auto& rule = rules(n / sectors);
+              Real mean = 0, weights[4]{};
+              for (int q = 0; q < 4; ++q) {
+                const Real s = sqrt(fmax(0., 1 - rule.mu[q] * rule.mu[q]));
+                const Real dir[3] = {s * cos(psi), s * sin(psi), rule.mu[q]};
+                const Real v = rule.weight[q] * faces(m, d, j, i).Speed(dir);
+                mean += v;
+                for (int k = 0; k < 4; ++k) weights[k] += v * rule.basis[q][k];
+              }
+              a[d](m, n, 0, j, i) = mean;
+              int c = 0;
+              for (int k = 0; k < 4; ++k)
+                if (rule.offset + k != 0) lat[c++](m, n, 0, j, i) = weights[k];
+              return;
+            }
             Real s = sqrt(fmax(0., 1 - mu * mu)),
                  dir[3] = {s * cos(psi), s * sin(psi), mu};
             a[d](m, n, 0, j, i) = faces(m, d, j, i).Speed(dir);
@@ -164,7 +185,22 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
           int c = 0;
           for (int k = 0; k < 4; ++k)
             if (rule.offset + k != 0) polar[c++](m, n, 0, j, i) = weights[k];
-          a[4](m, n, 0, j, i) = Characteristics(g, mu, psi).redshift;
+          if (theta) {
+            // Band mean of the redshift rate at the sector centre, as for the
+            // spatial faces.
+            Real q_mean = 0, q_weights[4]{};
+            for (int q = 0; q < 4; ++q) {
+              const Real v = rule.weight[q] * Characteristics(g, rule.mu[q], psi).redshift;
+              q_mean += v;
+              for (int k = 0; k < 4; ++k) q_weights[k] += v * rule.basis[q][k];
+            }
+            a[4](m, n, 0, j, i) = q_mean;
+            c = 0;
+            for (int k = 0; k < 4; ++k)
+              if (rule.offset + k != 0) lat_source[c++](m, n, 0, j, i) = q_weights[k];
+          } else {
+            a[4](m, n, 0, j, i) = Characteristics(g, mu, psi).redshift;
+          }
         });
     const PhasePolicy budget_cells({0, 0, b.js - 1, b.is - 1},
                                    {blocks, count, b.je + 2, b.ie + 2}, {1, 1, 4, 32});
@@ -247,6 +283,14 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
                         : source;
     // All threads in this launch reconstruct the same phase-space direction.
     const auto speed = a[d];
+    // Latitude products of the spatial fluxes and the source use the theta
+    // cubic like the psi flux; mu faces use the theta quartic.
+    const bool latitude_product = d == 3 || (theta && d != 2);
+    const auto product_weights = d == 3   ? polar
+                                 : d == 0 ? latitude_x1
+                                 : d == 1 ? latitude_x2
+                                          : lat_source;
+    const auto face_weights = theta && d == 2 ? lat_faces : DvceArray3D<Real>();
     Real clipped = 0, attempted = 0, at_pole = 0, at_axis = 0;
     const Real relax = cap_scale;
     Kokkos::parallel_reduce(
@@ -267,9 +311,10 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
             out(m, n, 0, j, i) = 0;
             return;
           }
-          PhaseFace face{d, m, hemisphere, sectors, state, speed};
-          Real value = d == 3 ? face.PolarFlux(p, rules(p.band).offset, polar)
-                              : face.Product(p);
+          PhaseFace face{d, m, hemisphere, sectors, state, speed, face_weights};
+          Real value = latitude_product
+                           ? face.PolarFlux(p, rules(p.band).offset, product_weights)
+                           : face.Product(p);
           if (d < 4 || value < 0) {
             PhaseCell donor =
                 (d < 4 && value > 0) ? p.Shift(d, -1, sectors) : p;

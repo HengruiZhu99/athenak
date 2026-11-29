@@ -60,6 +60,10 @@ class Boltzmann {
   Real flux_clipped[5]{}, flux_attempted[5]{}, flux_pole[5]{}, flux_axis[5]{};
   // Diagnostic multiplier on the FV4 donor cap; one is the positive bound.
   Real cap_scale = 1;
+  // FV4 latitude rule: false integrates and reconstructs in mu; true works in
+  // theta for every latitude product, mu-face value and moment, which stays
+  // fourth order where radiation crosses the momentum pole (n along e_phi).
+  bool theta_latitude = false;
   // Step bound over every bin, and the phase cell (rho,z,mu,psi) that sets it
   // on the owning rank.
   Real dt_all_bins = 0, limiter[4] = {};
@@ -71,6 +75,11 @@ class Boltzmann {
   Kokkos::Array<DvceArray5D<Real>, 5> speeds;
   DvceArray1D<PolarQuadrature> polar_rules;
   Kokkos::Array<DvceArray5D<Real>, 3> polar_flux_weights;
+  // Theta latitude rule: in-band latitude coefficients of the two spatial
+  // fluxes and the redshift source, quartic mu-face weights per band and
+  // upwind side, and the latitude weights of each bin's stress moments.
+  Kokkos::Array<DvceArray5D<Real>, 3> latitude_x1, latitude_x2, latitude_source;
+  DvceArray3D<Real> latitude_faces, latitude_moments;
   DvceArray5D<Real> inverse_budget, source_moments;
   DvceArray2D<SourceStencil> radial_source_weights;
   bool speed_cache_valid = false, source_free = false;
