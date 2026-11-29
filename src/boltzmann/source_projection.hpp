@@ -85,7 +85,8 @@ KOKKOS_INLINE_FUNCTION bool ProjectSourceMoments(const DvceArray5D<Real>& means,
                                                  int m, int j, int i,
                                                  const SourceStencil& radial,
                                                  const SourceStencil& vertical,
-                                                 Real source[10]) {
+                                                 Real source[10],
+                                                 bool fallback = true) {
   const int il = Kokkos::clamp(i - 1, radial.first, radial.first + 3);
   const int ir = Kokkos::clamp(i, radial.first, radial.first + 3);
   const int jb = Kokkos::clamp(j - 1, vertical.first, vertical.first + 3);
@@ -107,6 +108,8 @@ KOKKOS_INLINE_FUNCTION bool ProjectSourceMoments(const DvceArray5D<Real>& means,
     source[l] = v;
   }
   if (RealizableSource(source)) return true;
+  // Diagnostic: keep the unlimited cubic and only report the violation.
+  if (!fallback) return false;
   // A positive convex combination of native orthonormal cell moments remains
   // realizable even at a sharp beam edge. Clamp to authoritative active cells.
   for (int l = 0; l < 10; ++l)

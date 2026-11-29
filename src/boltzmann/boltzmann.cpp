@@ -48,7 +48,12 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
   fixed_metric = pin->GetOrAddBoolean("boltzmann", "fixed_metric", false);
   if (fixed_metric && backreaction)
     throw std::invalid_argument("a prescribed metric requires boltzmann/backreaction=false");
+  source_fallback = pin->GetOrAddBoolean("boltzmann", "source_fallback", true);
+  moment_order = pin->GetOrAddInteger("boltzmann", "moment_order", 2);
+  if (moment_order != 2 && moment_order != 4)
+    throw std::invalid_argument("boltzmann/moment_order must be 2 or 4");
   timestep_floor = pin->GetOrAddReal("boltzmann", "timestep_floor", 0.);
+  cap_scale = pin->GetOrAddReal("boltzmann", "cap_scale", 1.);
   if (!(timestep_floor >= 0 && timestep_floor < 1))
     throw std::invalid_argument("boltzmann/timestep_floor must lie in [0,1)");
   if (timestep_floor > 0 && transport_order != 4)
@@ -128,6 +133,28 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
     w(n, 9) = mu;
   }
   Kokkos::deep_copy(weights, w);
+  if (moment_order == 4) {
+    if (nmu_half < 3) throw std::invalid_argument("moment_order=4 needs three cosine bins");
+    // Undivided half-differences of the bin-mean weights in mu and psi. Paired
+    // with the same differences of the intensity they give the in-bin covariance
+    // (h^2/12) f' w' that the product of bin means omits.
+    weight_slopes = DvceArray3D<Real>("boltzmann weight slopes", nang, 2, 10);
+    auto d = Kokkos::create_mirror_view(weight_slopes);
+    for (int n = 0; n < nang; ++n) {
+      const int band = n / npsi, sector = n % npsi, k = band % nmu_half;
+      const int base = (band - k) * npsi + sector;
+      for (int l = 0; l < 10; ++l) {
+        auto at = [&](int q) { return w(base + q * npsi, l); };
+        d(n, 0, l) = k == 0 ? 0.5 * (-3 * at(0) + 4 * at(1) - at(2))
+                     : k == nmu_half - 1
+                           ? 0.5 * (3 * at(k) - 4 * at(k - 1) + at(k - 2))
+                           : 0.5 * (at(k + 1) - at(k - 1));
+        d(n, 1, l) = 0.5 * (w(band * npsi + (sector + 1) % npsi, l) -
+                            w(band * npsi + (sector + npsi - 1) % npsi, l));
+      }
+    }
+    Kokkos::deep_copy(weight_slopes, d);
+  }
 }
 
 Boltzmann::~Boltzmann() { delete boundary; }
@@ -147,6 +174,9 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
   const int count = nang, last = pack->nmb_thispack - 1;
   const bool fourth = transport_order == 4;
   const Real domega = dmu * dpsi;
+  const bool covariance = moment_order == 4;
+  const auto dw = weight_slopes;
+  const int hemisphere = nmu_half, sectors = npsi;
   par_for(
       "boltzmann cell moments", DevExeSpace(), 0, last, b.js - 1, b.je + 1, b.is - 1, b.ie + 1,
       KOKKOS_LAMBDA(int m, int j, int i) {
@@ -159,6 +189,22 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
         for (int n = 0; n < count; ++n) {
           Real value = state(m, n, 0, j, i) * domega / g.frame.volume;
           for (int l = 0; l < 10; ++l) avg[l] += value * w(n, l);
+          if (covariance) {
+            const int band = n / sectors, sector = n % sectors, k = band % hemisphere;
+            const int base = n - k * sectors;
+            auto at = [&](int q) { return state(m, base + q * sectors, 0, j, i); };
+            const Real slope_mu =
+                k == 0 ? 0.5 * (-3 * at(0) + 4 * at(1) - at(2))
+                : k == hemisphere - 1 ? 0.5 * (3 * at(k) - 4 * at(k - 1) + at(k - 2))
+                                      : 0.5 * (at(k + 1) - at(k - 1));
+            const Real slope_psi =
+                0.5 * (state(m, band * sectors + (sector + 1) % sectors, 0, j, i) -
+                       state(m, band * sectors + (sector + sectors - 1) % sectors, 0, j, i));
+            const Real scale = domega / (12 * g.frame.volume);
+            for (int l = 0; l < 10; ++l)
+              if (l != 6)
+                avg[l] += scale * (slope_mu * dw(n, 0, l) + slope_psi * dw(n, 1, l));
+          }
           if (fourth) {
             // Broad isotropic populations can occupy thousands of similar bins.
             const Real y = value - compensation, next = energy_sum + y;
@@ -200,13 +246,19 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
           radial(m, i) =
               RadialSourceStencil(i, b.is, b.ie, sizes(m).x1min / sizes(m).dx1);
         });
-    par_for(
-        "FV4 native vertex stress", DevExeSpace(), 0, last, v.js, v.je, v.is,
-        v.ie, KOKKOS_LAMBDA(int m, int j, int i) {
+    const bool fallback = source_fallback;
+    Real replaced = 0, all = 0;
+    Kokkos::parallel_reduce(
+        "FV4 native vertex stress",
+        Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<3>>(
+            {0, v.js, v.is}, {last + 1, v.je + 1, v.ie + 1}),
+        KOKKOS_LAMBDA(int m, int j, int i, Real& lost, Real& total) {
           const auto vertical = VerticalSourceStencil(j, b.js, b.je);
           Real src[10];
-          ProjectSourceMoments(source_means, m, j, i, radial(m, i), vertical,
-                               src);
+          const bool ok = ProjectSourceMoments(source_means, m, j, i, radial(m, i),
+                                               vertical, src, fallback);
+          total += fabs(src[6]);
+          if (!ok) lost += fabs(src[6]);
           constexpr int sym[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
           Real metric[3][3];
           for (int a = 0; a < 3; ++a)
@@ -217,7 +269,10 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
           frame.Set(metric);
           StoreVertexSource(src, frame, target, m, j, i,
                             sizes(m).x1min == 0 && i == v.is);
-        });
+        },
+        replaced, all);
+    fallback_energy = replaced;
+    vertex_energy = all;
   } else {
     par_for(
         "boltzmann vertex source", DevExeSpace(), 0, last, v.js, v.je, v.is,
@@ -256,21 +311,31 @@ void Boltzmann::InitializeRing(ParameterInput* pin) {
   const auto adm = pack->padm->adm;
   const int numpsi = npsi;
   const Real hm = dmu, hp = dpsi, start = mu_min;
+  const bool means = transport_order == 4;
   par_for(
       "initialize boltzmann ring", DevExeSpace(), 0, pack->nmb_thispack - 1, 0, nang - 1, b.js,
       b.je, b.is, b.ie, KOKKOS_LAMBDA(int m, int n, int j, int i) {
         const auto& sz = sizes(m);
-        Real r = sz.x1min + (i - b.is + 0.5) * sz.dx1, z = sz.x2min + (j - b.js + 0.5) * sz.dx2;
-        Real mu = start + (n / numpsi + 0.5) * hm, psi = (n % numpsi + 0.5) * hp;
-        Real dot = tilt * mu - sqrt((1 - tilt * tilt) * (1 - mu * mu)) * cos(psi);
         Real g[3][3];
         for (int a = 0; a < 3; ++a)
           for (int c = 0; c < 3; ++c) g[a][c] = adm.g_dd(m, a, c, 0, j, i);
         Frame frame{};
         frame.Set(g);
-        state(m, n, 0, j, i) = amplitude * r * frame.volume *
-                               exp(-0.5 * ((r - r0) * (r - r0) + z * z) / (width * width) +
-                                   (dot - 1) / (spread * spread));
+        // Fourth-order transport evolves phase-cell means: average the profile
+        // with two Gauss points per dimension instead of sampling the centre.
+        const int nq = means ? 2 : 1;
+        const Real offset = means ? 0.5 / sqrt(3.) : 0;
+        Real sum = 0;
+        for (int q = 0; q < nq * nq * nq * nq; ++q) {
+          const Real r = sz.x1min + (i - b.is + 0.5 + (2 * (q & 1) - 1) * offset) * sz.dx1;
+          const Real z = sz.x2min + (j - b.js + 0.5 + (2 * (q >> 1 & 1) - 1) * offset) * sz.dx2;
+          const Real mu = start + (n / numpsi + 0.5 + (2 * (q >> 2 & 1) - 1) * offset) * hm;
+          const Real psi = (n % numpsi + 0.5 + (2 * (q >> 3 & 1) - 1) * offset) * hp;
+          const Real dot = tilt * mu - sqrt((1 - tilt * tilt) * (1 - mu * mu)) * cos(psi);
+          sum += r * exp(-0.5 * ((r - r0) * (r - r0) + z * z) / (width * width) +
+                         (dot - 1) / (spread * spread));
+        }
+        state(m, n, 0, j, i) = amplitude * frame.volume * sum / (nq * nq * nq * nq);
       });
 }
 
@@ -302,7 +367,36 @@ void RingHistory(HistoryData* data, Mesh* mesh) {
       KOKKOS_LAMBDA(int m, int n, int j, int i, Real& local) {
         local = fmin(local, state(m, n, 0, j, i));
       }, Kokkos::Min<Real>(minimum));
-  data->nhist = 13;
+  Real content = 0;
+  Kokkos::parallel_reduce(
+      "boltzmann total ordinate content",
+      Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>>(
+          {0, 0, b.js, b.is}, {pack->nmb_thispack, matter->nang, b.je + 1, b.ie + 1}),
+      KOKKOS_LAMBDA(int m, int n, int j, int i, Real& local) {
+        local += state(m, n, 0, j, i);
+      }, content);
+  data->nhist = 36;
+  const char* const place[5] = {"rho", "z", "mu", "psi", "src"};
+  for (int k = 0; k < 5; ++k) {
+    data->label[26 + 2 * k] = std::string("pole_") + place[k];
+    data->hdata[26 + 2 * k] = matter->flux_pole[k];
+    data->label[27 + 2 * k] = std::string("axis_") + place[k];
+    data->hdata[27 + 2 * k] = matter->flux_axis[k];
+  }
+  data->label[25] = "content";
+  data->hdata[25] = content;
+  const char* const cut[5] = {"clip_rho", "clip_z", "clip_mu", "clip_psi", "clip_src"};
+  const char* const all[5] = {"flux_rho", "flux_z", "flux_mu", "flux_psi", "flux_src"};
+  for (int k = 0; k < 5; ++k) {
+    data->label[15 + 2 * k] = cut[k];
+    data->hdata[15 + 2 * k] = matter->flux_clipped[k];
+    data->label[16 + 2 * k] = all[k];
+    data->hdata[16 + 2 * k] = matter->flux_attempted[k];
+  }
+  data->label[13] = "src_fallback";
+  data->hdata[13] = matter->fallback_energy;
+  data->label[14] = "src_total";
+  data->hdata[14] = matter->vertex_energy;
   // The photon step bound over every bin, the bound actually applied, and the
   // phase cell that sets the former. Ranks that do not own it report lowest().
   data->label[7] = "dt_all_bins";

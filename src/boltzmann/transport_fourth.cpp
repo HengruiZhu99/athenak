@@ -247,10 +247,15 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
                         : source;
     // All threads in this launch reconstruct the same phase-space direction.
     const auto speed = a[d];
-    par_for(
-        "FV4 phase space flux", DevExeSpace(), 0, blocks - 1, 0, count - 1,
-        b.js, b.je + (d == 1), b.is, b.ie + (d == 0),
-        KOKKOS_LAMBDA(int m, int n, int j, int i) {
+    Real clipped = 0, attempted = 0, at_pole = 0, at_axis = 0;
+    const Real relax = cap_scale;
+    Kokkos::parallel_reduce(
+        "FV4 phase space flux",
+        Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>>(
+            {0, 0, b.js, b.is},
+            {blocks, count, b.je + (d == 1) + 1, b.ie + (d == 0) + 1}),
+        KOKKOS_LAMBDA(int m, int n, int j, int i, Real& cut, Real& all, Real& pole,
+                      Real& axis) {
           PhaseCell p{i, j, n / sectors, n % sectors};
           if ((d == 2 && p.band % hemisphere == 0) ||
               (d == 0 && i == b.is && sz(m).x1min == 0)) {
@@ -303,11 +308,24 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
             }
             const Real cap = mass < 16 * std::numeric_limits<Real>::min()
                                  ? 0
-                                 : (0.99 * share * (width / euler_dt)) * mass;
+                                 : relax * (0.99 * share * (width / euler_dt)) * mass;
+            // Energy per unit time attempted and withheld, so that fast but
+            // nearly empty bins do not dominate the diagnostic.
+            all += fabs(value) / width;
+            const Real held = fmax(0., fabs(value) - cap) / width;
+            cut += held;
+            // Where the cap acts: within three bands of the momentum pole, and
+            // within unit coordinate radius of the symmetry axis.
+            if (donor.band % hemisphere >= hemisphere - 3) pole += held;
+            if (sz(m).x1min + (donor.i - b.is + 0.5) * sz(m).dx1 < 1) axis += held;
             value = copysign(fmin(fabs(value), cap), value);
           }
           out(m, n, 0, j, i) = value;
-        });
+        }, clipped, attempted, at_pole, at_axis);
+    flux_pole[d] = at_pole;
+    flux_axis[d] = at_axis;
+    flux_clipped[d] = clipped;
+    flux_attempted[d] = attempted;
   }
   ReflectEquatorialFlux();
   return TaskStatus::complete;

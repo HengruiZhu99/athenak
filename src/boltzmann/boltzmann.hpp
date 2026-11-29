@@ -51,6 +51,15 @@ class Boltzmann {
   // Bins below this fraction of the peak ordinate do not constrain the step.
   // Zero keeps every phase cell in the bound.
   Real timestep_floor = 0;
+  // Diagnostic: vertex source energy projected by the realizable fallback.
+  bool source_fallback = true;
+  // Angular moments: 2 = bin-mean product, 4 = adds the in-bin covariance.
+  int moment_order = 2;
+  DvceArray3D<Real> weight_slopes;
+  Real fallback_energy = 0, vertex_energy = 0;
+  Real flux_clipped[5]{}, flux_attempted[5]{}, flux_pole[5]{}, flux_axis[5]{};
+  // Diagnostic multiplier on the FV4 donor cap; one is the positive bound.
+  Real cap_scale = 1;
   // Step bound over every bin, and the phase cell (rho,z,mu,psi) that sets it
   // on the owning rank.
   Real dt_all_bins = 0, limiter[4] = {};
