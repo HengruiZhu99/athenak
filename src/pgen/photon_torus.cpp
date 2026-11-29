@@ -22,25 +22,53 @@ double Bump(double x) { return x < 1 ? std::exp(1 - 1 / (1 - x)) : 0; }
 
 struct Torus {
   int nr, nt;
-  double inner, outer, center, width, norm, b, db, nu;
+  double inner, outer, center, width, norm, b = 0, db = 0, nu = 0;
+  // V3 appends a counter-rotation flag and the exponent p of the spatial
+  // envelope Bump^p. A larger p flattens the edges of the compact support.
+  int counter = 0;
+  double power = 1;
+  // V4 is the smooth ring family: every factor is S(x) = (1 - x^2)^k. The
+  // momentum shape is a fixed function of the local frame angles (mu, psi):
+  // streams centered on mu = +-mu0 with half-width dmu, weighted (1 +- s)/2,
+  // and an in-plane spread of half-width dpsi about psi = pi.
+  bool family = false;
+  int k = 0;
+  double s = 0, mu0 = 0, dmu = 0, dpsi = 0;
   std::vector<double> coeff;
   explicit Torus(const std::string& path) {
     std::ifstream in(path);
     std::string magic;
-    if (!(in >> magic >> nr >> nt >> inner >> outer >> center >> width >>
-          norm >> b >> db >> nu) ||
-        (magic != "IRISK_PHOTON_TORUS_V1" && magic != "IRISK_PHOTON_TORUS_V2") ||
-        nr < 8 || nr > 512 || nt < 6 ||
-        nt > 512 ||
-        !(outer > inner && inner > 0 && center > width && width > 0 &&
-          norm >= 0 && db > 0 && nu > 0 && nu < 1 &&
-          (magic == "IRISK_PHOTON_TORUS_V2" || norm == 0 || std::abs(b) > db)))
+    bool header = static_cast<bool>(in >> magic >> nr >> nt >> inner >> outer >> center >>
+                                    width >> norm);
+    family = magic == "IRISK_PHOTON_TORUS_V4";
+    if (family) {
+      header = header && (in >> k >> s >> mu0 >> dmu >> dpsi);
+      header = header && k >= 3 && k <= 7 && std::abs(s) <= 1 && dmu > 0 && mu0 > dmu &&
+               mu0 + dmu < 1 && dpsi > 0 && dpsi <= M_PI / 2 * (1 + 1e-14);
+    } else {
+      header = header && (in >> b >> db >> nu);
+      if (magic == "IRISK_PHOTON_TORUS_V2") counter = 1;
+      if (magic == "IRISK_PHOTON_TORUS_V3") header = header && (in >> counter >> power);
+      header = header &&
+               (magic == "IRISK_PHOTON_TORUS_V1" || magic == "IRISK_PHOTON_TORUS_V2" ||
+                magic == "IRISK_PHOTON_TORUS_V3") &&
+               db > 0 && nu > 0 && nu < 1 && (counter == 0 || counter == 1) && power >= 1 &&
+               power <= 64 && (counter || norm == 0 || std::abs(b) > db);
+    }
+    if (!header || nr < 8 || nr > 512 || nt < 6 || nt > 512 ||
+        !(outer > inner && inner > 0 && center > width && width > 0 && norm >= 0))
       throw std::runtime_error("invalid photon torus header: " + path);
     coeff.resize(21 * nr * nt);
     for (auto& v : coeff)
       if (!(in >> v) || !std::isfinite(v))
         throw std::runtime_error("bad torus coefficient");
     if (in >> magic) throw std::runtime_error("trailing torus data");
+  }
+
+  double Envelope(double rho, double z) const {
+    const double x2 = (std::pow(rho - center, 2) + z * z) / (width * width);
+    if (!family) return norm * std::pow(Bump(x2), power);
+    return x2 < 1 ? norm * std::pow(1 - x2, k) : 0;
   }
 
   std::array<double, 7> Eval(double rho, double z) const {
@@ -113,6 +141,45 @@ double BinMass(const Torus& t, double radius, double m0, double dm, double a0,
   }
   return sum * (hi - lo) / 4;
 }
+
+// Integral of (1 - ((x - c) / h)^2)^k over [lo, hi]. Clipped to the support the
+// integrand is a polynomial of degree 2k <= 14, which eight-point Gauss
+// quadrature integrates exactly.
+double ProfileIntegral(double lo, double hi, double c, double h, int k) {
+  lo = std::max(lo, c - h);
+  hi = std::min(hi, c + h);
+  if (hi <= lo) return 0;
+  double sum = 0;
+  for (int i = 0; i < 8; ++i) {
+    const double x = ((lo + hi + (hi - lo) * q[i]) / 2 - c) / h;
+    sum += wt[i] * std::pow(std::max(0., 1 - x * x), k);
+  }
+  return sum * (hi - lo) / 2;
+}
+
+// Exact bin averages of the family's momentum shape. AthenaK's angular moments
+// (moment_order = 4) then match the elliptic solve's moments to fourth order.
+void FamilyBins(const Torus& t, const boltzmann::Boltzmann& p, std::vector<double>& band,
+                std::vector<double>& sector) {
+  const double total = ProfileIntegral(-1, 1, 0, 1, t.k);
+  band.assign(p.nmu, 0);
+  sector.assign(p.npsi, 0);
+  double sum_band = 0, sum_sector = 0;
+  for (int h = 0; h < p.nmu; ++h) {
+    const double lo = p.mu_min + h * p.dmu, hi = lo + p.dmu;
+    band[h] = (0.5 * (1 + t.s) * ProfileIntegral(lo, hi, t.mu0, t.dmu, t.k) +
+               0.5 * (1 - t.s) * ProfileIntegral(lo, hi, -t.mu0, t.dmu, t.k)) /
+              (t.dmu * total);
+    sum_band += band[h];
+  }
+  for (int n = 0; n < p.npsi; ++n) {
+    sector[n] = ProfileIntegral(n * p.dpsi, (n + 1) * p.dpsi, M_PI, t.dpsi, t.k) /
+                (t.dpsi * total);
+    sum_sector += sector[n];
+  }
+  if (std::abs(sum_band - 1) > 1e-12 || std::abs(sum_sector - 1) > 1e-12)
+    throw std::runtime_error("Boltzmann hemisphere excludes launch");
+}
 }  // namespace
 
 void InitializePhotonTorus(MeshBlockPack* pack, ParameterInput* pin) {
@@ -123,7 +190,7 @@ void InitializePhotonTorus(MeshBlockPack* pack, ParameterInput* pin) {
       z4c_irisk::SelectAdmMap(pack->z4c_symmetry) !=
           z4c_irisk::AdmMap::half_rho_z_suppressed_y_v2)
     throw std::runtime_error("torus requires native vertex Cartoon");
-  if (t.norm &&
+  if (t.norm && !t.family &&
       ((t.b + t.db > 0 && photons->mu_min + photons->nmu * photons->dmu < 0.5) ||
        (t.b - t.db < 0 && photons->mu_min >= 0)))
     throw std::runtime_error("Boltzmann hemisphere excludes launch");
@@ -160,7 +227,8 @@ void InitializePhotonTorus(MeshBlockPack* pack, ParameterInput* pin) {
                                                     pack->padm->u_adm);
   auto u = create_mirror(photons->u);
   Kokkos::deep_copy(u, 0.);
-  std::vector<double> mass(photons->nang);
+  std::vector<double> mass(photons->nang), band, sector;
+  if (t.family) FamilyBins(t, *photons, band, sector);
   for (int m = 0; m < pack->nmb_thispack; ++m) {
     for (int j = b.js - 1; j <= b.je + 1; ++j)
       for (int i = b.is - 1; i <= b.ie + 1; ++i) {
@@ -171,11 +239,18 @@ void InitializePhotonTorus(MeshBlockPack* pack, ParameterInput* pin) {
           for (int kr = 0; kr < nq; ++kr) {
             const double rho = rc + (nq == 1 ? 0 : (kr - 0.5) * size(m).dx1 / std::sqrt(3.));
             const double z = zc + (nq == 1 ? 0 : (kz - 0.5) * size(m).dx2 / std::sqrt(3.));
-            double e =
-                t.norm * Bump((std::pow(rho - t.center, 2) + z * z) / (t.width * t.width));
+            const double e = t.Envelope(rho, z);
             if (!e) continue;
             double psi4 = nq == 2 ? std::pow(t.Eval(rho, z)[0], 4)
                                   : metric(m, adm::ADM::I_ADM_GZZ, 0, j, i);
+            if (t.family) {
+              const double scale = e * rho * std::pow(psi4, 1.5) /
+                                   (nq * nq * photons->dmu * photons->dpsi);
+              for (int n = 0; n < photons->nang; ++n)
+                u(m, n, 0, j, i) +=
+                    scale * band[n / photons->npsi] * sector[n % photons->npsi];
+              continue;
+            }
             double radius = rho * std::sqrt(psi4);
             if (!(std::pow((std::abs(t.b) + t.db) / radius, 2) + t.nu * t.nu < 1))
               throw std::runtime_error("infeasible torus on cell metric");
