@@ -58,6 +58,9 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
   if (latitude != "mu" && latitude != "theta")
     throw std::invalid_argument("boltzmann/latitude must be mu or theta");
   theta_latitude = latitude == "theta";
+  latitude_parts = pin->GetOrAddInteger("boltzmann", "latitude_parts", theta_latitude ? 15 : 0);
+  if (latitude_parts < 0 || latitude_parts > 15 || (latitude_parts && !theta_latitude))
+    throw std::invalid_argument("boltzmann/latitude_parts must be a 4-bit mask with latitude=theta");
   if (theta_latitude && (transport_order != 4 || moment_order != 4))
     throw std::invalid_argument(
         "boltzmann/latitude=theta needs transport_order=4 and moment_order=4");
@@ -229,7 +232,7 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
   const bool covariance = moment_order == 4;
   const auto dw = weight_slopes;
   const int hemisphere = nmu_half, sectors = npsi;
-  const bool theta = theta_latitude;
+  const bool theta = theta_latitude && (latitude_parts & 8);
   const auto rules = polar_rules;
   const auto lat = latitude_moments;
   par_for(

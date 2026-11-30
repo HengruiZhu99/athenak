@@ -19,7 +19,9 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
   const auto parent = coarse;
   const auto rules = polar_rules;
   const auto polar = polar_flux_weights;
-  const bool theta = theta_latitude;
+  const bool theta = theta_latitude && (latitude_parts & 1);
+  const bool theta_source = theta_latitude && (latitude_parts & 2);
+  const bool theta_faces = theta_latitude && (latitude_parts & 4);
   const auto lat_source = latitude_source;
   const auto lat_faces = latitude_faces;
   const bool multilevel = pack->pmesh->multilevel;
@@ -185,7 +187,7 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
           int c = 0;
           for (int k = 0; k < 4; ++k)
             if (rule.offset + k != 0) polar[c++](m, n, 0, j, i) = weights[k];
-          if (theta) {
+          if (theta_source) {
             // Band mean of the redshift rate at the sector centre, as for the
             // spatial faces.
             Real q_mean = 0, q_weights[4]{};
@@ -285,12 +287,12 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
     const auto speed = a[d];
     // Latitude products of the spatial fluxes and the source use the theta
     // cubic like the psi flux; mu faces use the theta quartic.
-    const bool latitude_product = d == 3 || (theta && d != 2);
+    const bool latitude_product = d == 3 || (theta && d < 2) || (theta_source && d == 4);
     const auto product_weights = d == 3   ? polar
                                  : d == 0 ? latitude_x1
                                  : d == 1 ? latitude_x2
                                           : lat_source;
-    const auto face_weights = theta && d == 2 ? lat_faces : DvceArray3D<Real>();
+    const auto face_weights = theta_faces && d == 2 ? lat_faces : DvceArray3D<Real>();
     Real clipped = 0, attempted = 0, at_pole = 0, at_axis = 0;
     const Real relax = cap_scale;
     Kokkos::parallel_reduce(

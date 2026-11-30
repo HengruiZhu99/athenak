@@ -64,6 +64,9 @@ class Boltzmann {
   // theta for every latitude product, mu-face value and moment, which stays
   // fourth order where radiation crosses the momentum pole (n along e_phi).
   bool theta_latitude = false;
+  // Diagnostic: which theta pieces are active (1 spatial fluxes, 2 redshift
+  // source, 4 mu faces, 8 moments); all of them by default.
+  int latitude_parts = 0;
   // Step bound over every bin, and the phase cell (rho,z,mu,psi) that sets it
   // on the owning rank.
   Real dt_all_bins = 0, limiter[4] = {};
