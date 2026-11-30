@@ -1,5 +1,6 @@
 """Regression cases for sparse, asynchronous isolated Kerr horizon histories."""
 
+import json
 import math
 from pathlib import Path
 import sys
@@ -117,6 +118,7 @@ class IsolatedComparisonTest(unittest.TestCase):
         fixed = series(t, t, 1)
         cyclic = series(t, t, 1, [0]*len(t), [0]*len(t))
         result = compare(fixed, cyclic, reporting_windows=[(2.5, 5.5), (5.5, 12), (12, 15)])
+        json.dumps(result, allow_nan=False)
         full, partial, pending = result["preregistered_windows"]
         self.assertTrue(full["common_window_complete"])
         self.assertEqual(full["observed"]["fixed_all"]["mean_half_unsigned_flux_HL"], 4.)

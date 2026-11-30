@@ -352,7 +352,7 @@ def compare(fixed, cyclic, start=None, end=None, settle=0.0, max_gap=3.0, late_s
     result["preregistered_windows"] = []
     for lower, upper in reporting_windows:
         lo, hi = max(start, lower), min(end, upper)
-        entry = {"requested_M": [lower, upper], "common_window_complete": lo == lower and hi == upper,
+        entry = {"requested_M": [lower, upper], "common_window_complete": bool(lo == lower and hi == upper),
                  "observed": None}
         if lo < hi:
             entry["observed"] = window(lo, hi)
@@ -442,11 +442,11 @@ def plot_series(fixed, cyclic, result, output):
     if "torus_radii_M" in result:
         edge, peak = result["torus_radii_M"]
         title += f"  ·  torus inner edge {edge:g}M, pressure maximum {peak:g}M"
-    axes[0].set_title(title)
+    fig.suptitle(title, fontsize=12)
     for ax in panels:
         ax.spines[["top", "right"]].set_visible(False)
         ax.grid(axis="y", color="#d4d9db", lw=0.6, alpha=0.6)
-    fig.savefig(output, dpi=170)
+    fig.savefig(output, dpi=170, bbox_inches="tight", pad_inches=0.1)
     plt.close(fig)
 
 
