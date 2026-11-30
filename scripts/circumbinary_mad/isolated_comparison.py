@@ -106,6 +106,38 @@ def statistics(vals, dt, raw, normalized, selection=slice(None)):
     }
 
 
+def fixed_onsets(fixed, end, max_gap, hold=12.0):
+    """Observable onset from qualified fixed samples, confirmed without look-ahead."""
+    t = fixed["t"]
+    good = fixed["good"] & fixed["known"] & (fixed["zone"] == 0) & (t <= end)
+    adjacent = good[:-1] & good[1:] & (np.diff(t) <= max_gap)
+    baseline = fixed["rate"][0] if t[0] == 0 and good[0] and fixed["rate"][0] > 0 else None
+
+    def first_run(above):
+        intervals = adjacent & above[:-1] & above[1:]
+        starts = np.flatnonzero(intervals & ~np.r_[False, intervals[:-1]])
+        ends = np.flatnonzero(intervals & ~np.r_[intervals[1:], False]) + 1
+        for left, right in zip(starts, ends):
+            if t[right] - t[left] >= hold:
+                confirm = np.searchsorted(t, t[left] + hold)
+                return float(t[left]), float(t[confirm])
+        return None, None
+
+    onsets = {}
+    for threshold in (0.5, 1.0, 2.0):
+        start, confirmed = first_run(fixed["phi"] >= threshold)
+        onsets[f"fixed_phi_ge_{threshold:g}"] = {
+            "threshold": threshold, "first_sample_M": start, "confirmed_M": confirmed,
+        }
+    threshold = None if baseline is None else float(10*baseline)
+    start, confirmed = first_run(fixed["rate"] > threshold) if threshold is not None else (None, None)
+    onsets["fixed_mdot_gt_10x_initial"] = {
+        "initial_net_mdot_at_t0": None if baseline is None else float(baseline),
+        "threshold": threshold, "first_sample_M": start, "confirmed_M": confirmed,
+    }
+    return onsets
+
+
 def compare(fixed, cyclic, start=None, end=None, settle=0.0, max_gap=3.0, late_start=None):
     """Use the union of both time grids, windows and settling cuts for exact common exposure."""
     tf, tc = fixed["t"], cyclic["t"]
@@ -127,7 +159,9 @@ def compare(fixed, cyclic, start=None, end=None, settle=0.0, max_gap=3.0, late_s
                 & (np.diff(e) == 1))
     enters = np.flatnonzero(adjacent & (z[1:] == 0) & (z[:-1] > 0)) + 1
     leaves = np.flatnonzero(adjacent & (z[:-1] == 0) & (z[1:] > 0))
+    onsets = fixed_onsets(fixed, end, max_gap)
     extra_knots = [start, end, (start + end) / 2]
+    extra_knots.extend(row["confirmed_M"] for row in onsets.values() if row["confirmed_M"] is not None)
     if late_start is not None and start < late_start < end:
         extra_knots += [late_start, (late_start + end) / 2]
     knots = np.unique(np.concatenate((tf, tc, extra_knots, tc[enters] + settle)))
@@ -193,7 +227,7 @@ def compare(fixed, cyclic, start=None, end=None, settle=0.0, max_gap=3.0, late_s
         "candidate_late_start_M": late_start, "whole": window(start, end),
         "input_coverage_M": {label: [float(s["t"][0]), float(s["t"][-1])]
                              for label, s in (("fixed", fixed), ("cyclic", cyclic))},
-        "visits": [],
+        "fixed_onset_hold_M": 12.0, "fixed_onsets": onsets, "visits": [],
     }
     for label, s in (("fixed", fixed), ("cyclic", cyclic)):
         inside = (s["t"] >= start) & (s["t"] <= end)
@@ -254,6 +288,15 @@ def compare(fixed, cyclic, start=None, end=None, settle=0.0, max_gap=3.0, late_s
         return {"phi_relaxed_cyclic_minus_fixed": distribution(offsets),
                 "phi_early_minus_relaxed_after_subtracting_fixed": distribution(changes)}
 
+    for row in onsets.values():
+        confirmed = row["confirmed_M"]
+        row["after_confirmation"] = None
+        if confirmed is not None and confirmed < end:
+            since = max(start, confirmed)
+            row["after_confirmation"] = window(since, end)
+            row["after_confirmation"]["completed_return_effects"] = visit_effects(
+                [v for v in result["visits"] if v["first_observed_M"] >= since]
+            )
     result["completed_return_effects"] = visit_effects(result["visits"])
     if late_start is not None:
         result["late_completed_return_effects"] = visit_effects(

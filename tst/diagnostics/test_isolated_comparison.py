@@ -8,7 +8,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts/circumbinary_mad"))
-from isolated_comparison import FLUX, MDOT, VALID, compare, load_series
+from isolated_comparison import FLUX, GAUSSIAN, MDOT, VALID, compare, load_series
 
 
 def series(t, flux, rate, event=None, zone=None, valid=None):
@@ -54,6 +54,23 @@ class IsolatedComparisonTest(unittest.TestCase):
         delta = compare(f, c)["whole"]["matched_all_finest"]["cyclic_minus_fixed"]
         self.assertGreater(delta["mean_half_unsigned_flux_HL"]["difference"], 0)
         self.assertIsNone(delta["mean_instantaneous_phi"]["fraction_of_fixed"])
+
+    def test_fixed_onsets_have_a_common_causal_cut(self):
+        t = np.arange(32.)
+        rate = np.where(t >= 4, 11., 1.)
+        phi = np.where(t >= 2, 1.5, 0.)
+        valid = t != 7
+        fixed = series(t, phi*np.sqrt(rate)/GAUSSIAN, rate, valid=valid)
+        # The cyclic arm has a much higher flux throughout, but cannot set the cut.
+        cyclic = series(t, 100, 1, [0]*len(t), [0]*len(t))
+        result = compare(fixed, cyclic)
+        field = result["fixed_onsets"]["fixed_phi_ge_1"]
+        self.assertEqual(field["first_sample_M"], 8.)
+        self.assertEqual(field["confirmed_M"], 20.)
+        self.assertEqual(field["after_confirmation"]["window_M"], [20., 31.])
+        self.assertEqual(result["fixed_onsets"]["fixed_mdot_gt_10x_initial"]["confirmed_M"], 20.)
+        self.assertIsNone(result["fixed_onsets"]["fixed_phi_ge_2"]["confirmed_M"])
+        self.assertIsNone(compare(fixed, cyclic, end=19)["fixed_onsets"]["fixed_phi_ge_1"]["confirmed_M"])
 
     def test_gaps_flags_and_nonpositive_rates(self):
         t = np.array([0, 1, 2, 3, 10, 11, 12.])
