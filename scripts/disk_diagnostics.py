@@ -207,8 +207,11 @@ def parse_athena_parfile(parfile_path, historical_frame=None):
     params["rotation_epoch"] = 0.0
     if params["spin_ramp"] and "spin_ramp_start_time" not in raw_values:
         raise ValueError("Spin-ramp analysis requires its explicit start time from the run/checkpoint")
-    if params["single_black_hole"] and (use_traj_table or params["spin_ramp"] or params["a1"]!=0 or params["a2"]!=0):
-        raise ValueError("Single-hole control requires fixed nonspinning mass, matching C++")
+    if params["single_black_hole"] and (
+        use_traj_table or params["spin_ramp"] or params["a2"] != 0 or
+        abs(params["a1"] * np.sin(params["th_a1"])) > 1e-12
+    ):
+        raise ValueError("Single-hole control requires fixed mass and axial spin")
     omega=params["frame_omega"]
     if not np.isfinite(omega) or (not params["corotating"] and omega!=0) or (
         params["corotating"] and not params["single_black_hole"] and abs(omega-params["om"])>1e-12*params["om"]):
@@ -355,7 +358,8 @@ def find_traj_t(time, params):
         raise ValueError("Trajectory requires explicit frame metadata")
     if params.get("single_black_hole", False):
         state={key:0.0 for key in TRAJ_COLUMNS if key!="time"}
-        state["m1_t"]=1.0
+        state["m1_t"] = 1.0
+        state["a1z"] = params.get("a1", 0.0) * np.cos(params.get("th_a1", 0.0))
         return state
     if params["corotating"]:
         time=0.0  # metric freezes positions/spin/physical orbital boosts at this epoch

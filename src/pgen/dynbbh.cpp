@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <iomanip>
@@ -376,7 +377,7 @@ Real SmoothRamp01(const Real time, const Real start_time, const Real timescale,
 }
 
 Real MinDynBBHHorizonRadius() {
-  if (bbh.single_black_hole) return 2.0;
+  if (bbh.single_black_hole) return HorizonRadiusFromMassAndChi(1.0, 0.0, 0.0, bbh.spin);
   if (bbh.use_traj_table && !bbh_table.t.empty()) {
     Real rmin = std::numeric_limits<Real>::max();
     for (std::size_t n = 0; n < bbh_table.t.size(); ++n) {
@@ -1988,8 +1989,6 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     exit(EXIT_FAILURE);
   }
 
-  bbh.spin = 0.0;
-
   bbh.corotating = pin->GetOrAddBoolean("problem", "corotating", false);
   bbh.single_black_hole = pin->GetOrAddBoolean("problem", "single_black_hole", false);
   reservoir_test_flat_metric=pin->GetOrAddBoolean("problem","reservoir_test_flat_metric",false);
@@ -2012,6 +2011,9 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   bbh.th_a2 = pin->GetOrAddReal("problem", "th_a2", 0.0) * (M_PI/180.0);
   bbh.ph_a1 = pin->GetOrAddReal("problem", "ph_a1", 0.0) * (M_PI/180.0);
   bbh.ph_a2 = pin->GetOrAddReal("problem", "ph_a2", 0.0) * (M_PI/180.0);
+  // Binary torus data uses its historical Schwarzschild monopole. An
+  // isolated hole uses the same signed Kerr spin in the torus and spacetime.
+  bbh.spin = bbh.single_black_hole ? bbh.a1 * std::cos(bbh.th_a1) : 0.0;
   bbh.spin_ramp = pin->GetOrAddBoolean("problem", "spin_ramp", false);
   bbh.spin_ramp_timescale = pin->GetOrAddReal(
       "problem", "spin_ramp_timescale", 50.0);
@@ -2372,14 +2374,14 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
                   "stationary excision and prescribed ADM");
   }
   if (bbh.single_black_hole && (bbh.use_traj_table || bbh.spin_ramp ||
-      bbh.a1 != 0.0 || bbh.a2 != 0.0)) {
-    Kokkos::abort("single_black_hole Bondi control requires nonspinning fixed M=1");
+      !std::isfinite(bbh.spin) || fabs(bbh.a1*sin(bbh.th_a1)) > 1.0e-12 || bbh.a2 != 0.0)) {
+    Kokkos::abort("single_black_hole requires a stationary M=1 hole with axial spin");
   }
   if (pmy_mesh_->pzoom != nullptr && !bbh.corotating && !bbh.single_black_hole) {
     Kokkos::abort("dynbbh cyclic zoom requires problem/corotating=true");
   }
   if (pmbp->padm != nullptr) {
-    if (bbh.corotating) pmbp->padm->is_dynamic = false;
+    if (bbh.corotating || bbh.single_black_hole) pmbp->padm->is_dynamic = false;
     pmbp->padm->SetADMVariables = &SetADMVariablesToBBH;
   }
   if (pmbp->prad != nullptr) {
@@ -2454,8 +2456,9 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       !use_bondi_inflow) {
     Kokkos::abort("dynbbh initial_condition must be torus, bondi_reservoir or bondi_inflow");
   }
-  if (bbh.single_black_hole && initial_condition == "torus") {
-    Kokkos::abort("single_black_hole requires a Bondi initial condition");
+  if (bbh.single_black_hole && bbh.spin != 0.0 &&
+      (initial_condition != "torus" || pin->GetOrAddReal("problem", "tilt_angle", 0.0) != 0.0)) {
+    Kokkos::abort("Spinning single_black_hole requires an equatorial torus");
   }
   if (!restart && pmy_mesh_->pzoom != nullptr && pmy_mesh_->pzoom->zstate.zone != 0) {
     Kokkos::abort("Start binary cyclic zoom at zone=0; other zones require a restart");
@@ -2585,6 +2588,7 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   // initialize primitive variables for new run ---------------------------------------
 
   auto trs = bbh;
+  const int first_gid = pmbp->gids;
   Kokkos::Random_XorShift64_Pool<> rand_pool64(pmbp->gids);
   Real ptotmax = std::numeric_limits<float>::min();
   const int nmkji = (pmbp->nmb_thispack)*indcs.nx3*indcs.nx2*indcs.nx1;
@@ -2687,9 +2691,19 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
     // Overwrite primitives inside torus
     if (in_torus) {
       // Calculate perturbation
-      auto rand_gen = rand_pool64.get_state(); // get random number state this thread
-      perturbation = 2.0*pert_amp*(rand_gen.frand() - 0.5);
-      rand_pool64.free_state(rand_gen);        // free state for use by other threads
+      if (trs.single_black_hole) {
+        // SplitMix64 on the global cell ordinal gives both arms identical
+        // pressure noise independent of thread scheduling and MPI ownership.
+        uint64_t key = static_cast<uint64_t>(first_gid)*nkji + idx + 0x9e3779b97f4a7c15ULL;
+        key = (key ^ (key >> 30))*0xbf58476d1ce4e5b9ULL;
+        key = (key ^ (key >> 27))*0x94d049bb133111ebULL;
+        key ^= key >> 31;
+        perturbation = pert_amp*(2.0*static_cast<Real>(key >> 11)*0x1.0p-53 - 1.0);
+      } else {
+        auto rand_gen = rand_pool64.get_state();
+        perturbation = 2.0*pert_amp*(rand_gen.frand() - 0.5);
+        rand_pool64.free_state(rand_gen);
+      }
 
       // Calculate thermodynamic variables
       Real ptot_over_rho = gm1/trs.gamma_adi * (exp(log_h) - 1.0);
@@ -2708,8 +2722,17 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
 
       // Transform to preferred coordinates
       Real u0, u1, u2, u3;
-      TransformVector(trs, u0_bl, 0.0, u2_bl, u3_bl,
-                      x1v, x2v, x3v, &u0, &u1, &u2, &u3);
+      if (trs.single_black_hole && trs.psi == 0.0) {
+        // A circular, equatorial-axisymmetric torus has u^r=u^theta=0.
+        // The axial Killing vector in Cartesian KS is (0,-y,x,0).
+        u0 = u0_bl;
+        u1 = -x2v*u3_bl;
+        u2 =  x1v*u3_bl;
+        u3 = 0.0;
+      } else {
+        TransformVector(trs, u0_bl, 0.0, u2_bl, u3_bl,
+                        x1v, x2v, x3v, &u0, &u1, &u2, &u3);
+      }
 
       uu1 = u1 - gupper[0][1]/gupper[0][0] * u0;
       uu2 = u2 - gupper[0][2]/gupper[0][0] * u0;
@@ -4336,6 +4359,7 @@ void find_traj_t_with_deriv(Real t, Real bbh_t[NTRAJ], Real dbbh_t[NTRAJ]) {
   if (bbh.single_black_hole) {
     for (int n=0; n<NTRAJ; ++n) bbh_t[n] = dbbh_t[n] = 0.0;
     bbh_t[M1T] = 1.0;
+    bbh_t[AZ1] = bbh.spin;
     return;
   }
   if (!bbh.use_traj_table) {
@@ -4484,7 +4508,11 @@ KOKKOS_FORCEINLINE_FUNCTION T BoostGammaMinusOneOverV2(const T v2, const T gamma
 
 void UpdateDiagnosticSurfaces(Mesh* pm, Real time) {
   Real tr[NTRAJ], dt[NTRAJ];
-  find_traj_t_with_deriv(bbh.corotating ? 0.0 : time, tr, dt);
+  // A fixed isolated hole and a corotating circular binary have time-independent
+  // surfaces. Interpolation ownership is separately keyed to the mesh layout.
+  const bool stationary = bbh.corotating || bbh.single_black_hole;
+  const Real epoch = stationary ? 0.0 : time;
+  find_traj_t_with_deriv(epoch, tr, dt);
   for (auto& ptr : pm->pgen->surface_grids) {
     auto& grid = *ptr;
     int hole = grid.component >= 0                                    ? grid.component
@@ -4495,7 +4523,6 @@ void UpdateDiagnosticSurfaces(Mesh* pm, Real time) {
       continue;
     }
     // Prescribed component geometry is a pure function of its epoch during a run.
-    Real epoch = bbh.corotating ? 0.0 : time;
     if (grid.component_epoch == epoch) continue;
     grid.component_epoch = epoch;
     int x = hole == 0 ? X1 : X2, v = hole == 0 ? VX1 : VX2, a = hole == 0 ? AX1 : AX2;
@@ -4511,11 +4538,11 @@ void UpdateDiagnosticSurfaces(Mesh* pm, Real time) {
       // undefined. Preserve the level set and expose unavailable flux via NaN motion.
       dual1_real chi[3], vel[3], H[3][3];
       for (int i = 0; i < 3; ++i) {
-        chi[i] = dual1_real(tr[a + i], bbh.corotating ? 0.0 : dt[a + i]);
-        vel[i] = dual1_real(tr[v + i], bbh.corotating ? 0.0 : dt[v + i]);
+        chi[i] = dual1_real(tr[a + i], stationary ? 0.0 : dt[a + i]);
+        vel[i] = dual1_real(tr[v + i], stationary ? 0.0 : dt[v + i]);
       }
       circumbinary::KerrQuadric(
-          dual1_real(tr[m], bbh.corotating ? 0.0 : dt[m]), chi, vel, H,
+          dual1_real(tr[m], stationary ? 0.0 : dt[m]), chi, vel, H,
           [](dual1_real z) {
             if (z.val == 0.0) {
               return dual1_real(0.0, z.d == 0.0 ? 0.0 : NAN);
@@ -4526,7 +4553,7 @@ void UpdateDiagnosticSurfaces(Mesh* pm, Real time) {
       circumbinary::Quadric q;
       for (int i = 0; i < 3; ++i) {
         q.center[i] = tr[x + i];
-        q.center_dot[i] = bbh.corotating ? 0.0 : dt[x + i];
+        q.center_dot[i] = stationary ? 0.0 : dt[x + i];
         for (int j = 0; j < 3; ++j) {
           q.H[i][j] = H[i][j].val;
           q.H_dot[i][j] = H[i][j].d;
@@ -4536,8 +4563,8 @@ void UpdateDiagnosticSurfaces(Mesh* pm, Real time) {
       grid.SetMotion([q](Real th, Real ph, Real* w) { q.Motion(th, ph, w); });
     } else {
       grid.SetCenter(&tr[x]);
-      Real w[3] = {bbh.corotating ? 0.0 : dt[x], bbh.corotating ? 0.0 : dt[x + 1],
-                   bbh.corotating ? 0.0 : dt[x + 2]};
+      Real w[3] = {stationary ? 0.0 : dt[x], stationary ? 0.0 : dt[x + 1],
+                   stationary ? 0.0 : dt[x + 2]};
       grid.SetMotion([=](Real, Real, Real* out) {
         for (int i = 0; i < 3; ++i) {
           out[i] = w[i];
@@ -5186,29 +5213,21 @@ void Refine(MeshBlockPack *pmy_pack) {
   RefineRadii(pmy_pack);
 }
 
-//nere hardcoding zero spin
+// Oblate Kerr radius and spherical Kerr-Schild angles. The isolated
+// torus is axisymmetric, so its azimuth is independent of the radial BL shift.
 KOKKOS_INLINE_FUNCTION
 static void GetBoyerLindquistCoordinates(struct bbh_pgen pgen,
                                          Real x1, Real x2, Real x3,
                                          Real *pr, Real *ptheta, Real *pphi) {
-  //Real rad = sqrt(SQR(x1) + SQR(x2) + SQR(x3));
-  //Real r = fmax((sqrt( SQR(rad) - SQR(pgen.spin) + sqrt(SQR(SQR(rad)-SQR(pgen.spin))
-  //                    + 4.0*SQR(pgen.spin)*SQR(x3)) ) / sqrt(2.0)), 1.0);
-  //*pr = r;
-  //*ptheta = (fabs(x3/r) < 1.0) ? acos(x3/r) : acos(copysign(1.0, x3));
-  //*pphi = atan2(r*x2-pgen.spin*x1, pgen.spin*x2+r*x1) -
-  //        pgen.spin*r/(SQR(r)-2.0*r+SQR(pgen.spin));
-
-  Real r = sqrt(SQR(x1) + SQR(x2) + SQR(x3));
-  *pr = r;
-  if (r > 0.0) {
-    *ptheta = (fabs(x3/r) < 1.0) ? acos(x3/r) : acos(copysign(1.0, x3));
-    *pphi = atan2(r*x2, r*x1);
-  } else {
-    *ptheta = 0.0;
-    *pphi = 0.0;
+  Real radius_sq = SQR(x1) + SQR(x2) + SQR(x3);
+  Real r = sqrt(radius_sq);
+  if (pgen.spin != 0.0) {
+    Real delta = radius_sq - SQR(pgen.spin);
+    r = sqrt(0.5*(delta + sqrt(SQR(delta) + 4.0*SQR(pgen.spin*x3))));
   }
-  return;
+  *pr = r;
+  *ptheta = r > 0.0 ? acos(fmax(-1.0, fmin(1.0, x3/r))) : 0.0;
+  *pphi = atan2(r*x2 - pgen.spin*x1, r*x1 + pgen.spin*x2);
 }
 
 
@@ -5220,15 +5239,14 @@ static void GetBoyerLindquistCoordinates(struct bbh_pgen pgen,
 // Outputs:
 //   returned value: u_t
 
-// Needs to be updated to use actual metric?
-
 KOKKOS_INLINE_FUNCTION
 static Real CalculateCovariantUT(struct bbh_pgen pgen, Real r, Real sin_theta, Real l) {
   // Compute BL metric components
-  Real sigma = SQR(r);
+  Real sigma = SQR(r) + SQR(pgen.spin)*(1.0-SQR(sin_theta));
   Real g_00 = -1.0 + 2.0*r/sigma;
-  Real g_03 = 0.0;
-  Real g_33 = SQR(r)*SQR(sin_theta);
+  Real g_03 = -2.0*pgen.spin*r/sigma*SQR(sin_theta);
+  Real g_33 = (SQR(r) + SQR(pgen.spin) +
+               2.0*SQR(pgen.spin)*r/sigma*SQR(sin_theta))*SQR(sin_theta);
 
   // Compute time component of covariant BL 4-velocity
   Real u_t = -sqrt(fmax((SQR(g_03) - g_00*g_33)/(g_33 + 2.0*l*g_03 + SQR(l)*g_00), 0.0));
@@ -5328,10 +5346,16 @@ static void CalculateCN(struct bbh_pgen pgen, Real *cparam, Real *nparam) {
   Real n_input = pgen.n_param;
   Real nn; // slope of angular momentum profile
   Real cc; // constant of angular momentum profile
-  Real l_edge = SQR(pgen.r_edge)/(sqrt(pgen.r_edge)*(pgen.r_edge - 2.0));
-  Real l_peak = SQR(pgen.r_peak)/(sqrt(pgen.r_peak)*(pgen.r_peak - 2.0));
-  Real lambda_edge = sqrt((l_edge*(SQR(pgen.r_edge)*pgen.r_edge))/(l_edge*(pgen.r_edge - 2.0)));
-  Real lambda_peak = sqrt((l_peak*(SQR(pgen.r_peak)*pgen.r_peak))/(l_peak*(pgen.r_peak - 2.0)));
+  Real l_edge = ((SQR(pgen.r_edge) + SQR(pgen.spin) - 2.0*pgen.spin*sqrt(pgen.r_edge))/
+                 (sqrt(pgen.r_edge)*(pgen.r_edge - 2.0) + pgen.spin));
+  Real l_peak = ((SQR(pgen.r_peak) + SQR(pgen.spin) - 2.0*pgen.spin*sqrt(pgen.r_peak))/
+                 (sqrt(pgen.r_peak)*(pgen.r_peak - 2.0) + pgen.spin));
+  Real lambda_edge = sqrt((l_edge*(-2.0*pgen.spin*l_edge + SQR(pgen.r_edge)*pgen.r_edge
+                                   + SQR(pgen.spin)*(2.0+pgen.r_edge)))/
+                          (2.0*pgen.spin + l_edge*(pgen.r_edge - 2.0)));
+  Real lambda_peak = sqrt((l_peak*(-2.0*pgen.spin*l_peak + SQR(pgen.r_peak)*pgen.r_peak
+                                   + SQR(pgen.spin)*(2.0+pgen.r_peak)))/
+                          (2.0*pgen.spin + l_peak*(pgen.r_peak - 2.0)));
   if (n_input == 0.0) {
     nn = log(l_peak/l_edge)/log(lambda_peak/lambda_edge);
     cc = l_edge*pow(lambda_edge, -nn);
@@ -5346,14 +5370,14 @@ static void CalculateCN(struct bbh_pgen pgen, Real *cparam, Real *nparam) {
 
 //----------------------------------------------------------------------------------------
 // Function for calculating l in Chakrabarti torus
-// N.B. Here assumer zero spin
 KOKKOS_INLINE_FUNCTION
 static Real CalculateL(struct bbh_pgen pgen, Real r, Real sin_theta) {
   // Compute BL metric components
-  Real sigma = SQR(r);
+  Real sigma = SQR(r) + SQR(pgen.spin)*(1.0-SQR(sin_theta));
   Real g_00 = -1.0 + 2.0*r/sigma;
-  Real g_03 = 0.0;
-  Real g_33 = sigma*SQR(sin_theta);
+  Real g_03 = -2.0*pgen.spin*r/sigma*SQR(sin_theta);
+  Real g_33 = (SQR(r) + SQR(pgen.spin) +
+               2.0*SQR(pgen.spin)*r/sigma*SQR(sin_theta))*SQR(sin_theta);
 
   // Perform bisection
   Real l_min = 1.0;
@@ -5366,7 +5390,8 @@ static Real CalculateL(struct bbh_pgen pgen, Real r, Real sin_theta) {
     if (error_rel < tol_rel) {
       break;
     }
-    Real residual = pow(l_val/pgen.c_param, 2.0/pgen.n_param) + l_val*g_33/(l_val*g_00);
+    Real residual = pow(l_val/pgen.c_param, 2.0/pgen.n_param) +
+                    (l_val*g_33 + SQR(l_val)*g_03)/(g_03 + l_val*g_00);
     if (residual < 0.0) {
       l_min = l_val;
       l_val = 0.5 * (l_min + l_max);
@@ -5640,6 +5665,19 @@ static void CalculateVelocityInTiltedTorus(struct bbh_pgen pgen,
 KOKKOS_INLINE_FUNCTION
 static void CalculateVelocityInTorus(struct bbh_pgen pgen,
                                     Real r, Real sin_theta, Real *pu0, Real *pu3) {
+  if (pgen.single_black_hole) {
+    const Real sin2 = SQR(sin_theta);
+    const Real sigma = SQR(r) + SQR(pgen.spin)*(1.0 - sin2);
+    const Real f = 2.0*r/sigma;
+    const Real gtt = f - 1.0, gtp = -pgen.spin*f*sin2;
+    const Real gpp = (SQR(r) + SQR(pgen.spin) + SQR(pgen.spin)*f*sin2)*sin2;
+    const Real ell = CalculateL(pgen, r, sin_theta);
+    const Real omega = -(gtp + ell*gtt)/(gpp + ell*gtp);
+    *pu0 = 1.0/sqrt(-(gtt + 2.0*gtp*omega + gpp*SQR(omega)));
+    *pu3 = omega * (*pu0);
+    return;
+  }
+
   // Compute BL metric components
   Real sin_sq_theta = SQR(sin_theta);
   Real cos_sq_theta = 1.0 - sin_sq_theta;
