@@ -44,6 +44,7 @@
 #include "units/units.hpp"
 #include "srcterms/ismcooling.hpp"
 #include "pgen/bondi_profile.hpp"
+#include "pgen/fishbone_moncrief.hpp"
 
 
 
@@ -228,6 +229,7 @@ struct bbh_pgen {
   Real thin_cooling_r_outer;
   bool corotating;
   bool single_black_hole;
+  bool fm_torus;
   bool use_traj_table;
   bool spin_ramp;
   bool smooth_b_damping;
@@ -1991,6 +1993,7 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
 
   bbh.corotating = pin->GetOrAddBoolean("problem", "corotating", false);
   bbh.single_black_hole = pin->GetOrAddBoolean("problem", "single_black_hole", false);
+  bbh.fm_torus = pin->GetOrAddBoolean("problem", "fm_torus", false);
   reservoir_test_flat_metric=pin->GetOrAddBoolean("problem","reservoir_test_flat_metric",false);
   if(reservoir_test_flat_metric && (pmy_mesh_->pzoom!=nullptr || pmbp->pz4c!=nullptr || pin->GetOrAddBoolean("coord","excise",true)))
     Kokkos::abort("Flat reservoir validation requires no zoom, no Z4c and excise=false");
@@ -2456,6 +2459,10 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
       !use_bondi_inflow) {
     Kokkos::abort("dynbbh initial_condition must be torus, bondi_reservoir or bondi_inflow");
   }
+  if (bbh.fm_torus && (!bbh.single_black_hole || initial_condition != "torus" ||
+      pin->GetOrAddReal("problem", "tilt_angle", 0.0) != 0.0)) {
+    Kokkos::abort("dynbbh fm_torus requires one equatorial, isolated Kerr torus");
+  }
   if (bbh.single_black_hole && bbh.spin != 0.0 &&
       (initial_condition != "torus" || pin->GetOrAddReal("problem", "tilt_angle", 0.0) != 0.0)) {
     Kokkos::abort("Spinning single_black_hole requires an equatorial torus");
@@ -2550,13 +2557,21 @@ void ProblemGenerator::UserProblem(ParameterInput *pin, const bool restart) {
   bbh.pexcise = coord.pexcise;
 
   // Compute angular momentum and prepare constants describing primitives
-  CalculateCN(bbh, &bbh.c_param, &bbh.n_param);
-  bbh.l_peak = CalculateL(bbh, bbh.r_peak, 1.0);
-  // Common to both tori:
-  // LogHAux is referenced to the equatorial edge, where h is exactly one.
-  // Rounding just below one would return the outside-torus sentinel.
-  bbh.log_h_edge = 0.0;
+  if (bbh.fm_torus) {
+    const bool prograde = pin->GetOrAddBoolean("problem", "prograde", true);
+    bbh.l_peak = fishbone_moncrief::AngularMomentumAtPeak(bbh.spin, bbh.r_peak, prograde);
+    bbh.log_h_edge = LogHAux(bbh, bbh.r_edge, 1.0);
+  } else {
+    CalculateCN(bbh, &bbh.c_param, &bbh.n_param);
+    bbh.l_peak = CalculateL(bbh, bbh.r_peak, 1.0);
+    // Chakrabarti LogHAux is already referenced to the equatorial inner edge.
+    bbh.log_h_edge = 0.0;
+  }
   bbh.log_h_peak = LogHAux(bbh, bbh.r_peak, 1.0) - bbh.log_h_edge;
+  if (bbh.fm_torus && (!(bbh.r_peak > bbh.r_edge) || !(bbh.log_h_peak > 0.0) ||
+                       !std::isfinite(bbh.log_h_peak))) {
+    Kokkos::abort("Invalid Fishbone-Moncrief torus radii or enthalpy at pressure maximum");
+  }
   bbh.ptot_over_rho_peak = gm1/bbh.gamma_adi * (exp(bbh.log_h_peak)-1.0);
   bbh.rho_peak = pow(bbh.ptot_over_rho_peak, 1.0/gm1) / bbh.rho_max;
 
@@ -5266,6 +5281,9 @@ static Real CalculateCovariantUT(struct bbh_pgen pgen, Real r, Real sin_theta, R
 
 KOKKOS_INLINE_FUNCTION
 static Real LogHAux(struct bbh_pgen pgen, Real r, Real sin_theta) {
+  if (pgen.fm_torus) {
+    return fishbone_moncrief::Potential(pgen.spin, r, sin_theta, pgen.l_peak);
+  }
   Real logh;
   // Chakrabarti
   Real l = CalculateL(pgen, r, sin_theta);
@@ -5665,6 +5683,12 @@ static void CalculateVelocityInTiltedTorus(struct bbh_pgen pgen,
 KOKKOS_INLINE_FUNCTION
 static void CalculateVelocityInTorus(struct bbh_pgen pgen,
                                     Real r, Real sin_theta, Real *pu0, Real *pu3) {
+  if (pgen.fm_torus) {
+    const auto orbit = fishbone_moncrief::Orbit(pgen.spin, r, sin_theta, pgen.l_peak);
+    *pu0 = orbit.ut;
+    *pu3 = orbit.omega*orbit.ut;
+    return;
+  }
   if (pgen.single_black_hole) {
     const Real sin2 = SQR(sin_theta);
     const Real sigma = SQR(r) + SQR(pgen.spin)*(1.0 - sin2);

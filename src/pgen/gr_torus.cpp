@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "athena.hpp"
+#include "pgen/fishbone_moncrief.hpp"
 #include "parameter_input.hpp"
 #include "mesh/mesh.hpp"
 #include "coordinates/adm.hpp"
@@ -1089,11 +1090,7 @@ void InitializeGRTorusRestartDynRadiation(Mesh *pm) {
 
 KOKKOS_INLINE_FUNCTION
 static Real CalculateLFromRPeak(struct torus_pgen pgen, Real r) {
-  Real sgn = (pgen.prograde) ? 1.0 : -1.0;
-  Real num = sgn*(SQR(r*r) + SQR(pgen.spin*r) - 2.0*SQR(pgen.spin)*r)
-           - pgen.spin*(r*r - pgen.spin*pgen.spin)*sqrt(r);
-  Real denom = SQR(r) - 3.0*r + sgn*2.0*pgen.spin*sqrt(r);
-  return 1.0/r * sqrt(1.0/r) * num/denom;
+  return fishbone_moncrief::AngularMomentumAtPeak(pgen.spin, r, pgen.prograde);
 }
 
 
@@ -1114,20 +1111,7 @@ KOKKOS_INLINE_FUNCTION
 static Real LogHAux(struct torus_pgen pgen, Real r, Real sin_theta) {
   Real logh;
   if (pgen.fm_torus) {
-    Real sin_sq_theta = SQR(sin_theta);
-    Real cos_sq_theta = 1.0 - sin_sq_theta;
-    Real delta = SQR(r) - 2.0*r + SQR(pgen.spin);            // \Delta
-    Real sigma = SQR(r) + SQR(pgen.spin)*cos_sq_theta;       // \Sigma
-    Real aa = SQR(SQR(r)+SQR(pgen.spin)) - delta*SQR(pgen.spin)*sin_sq_theta;  // A
-    Real exp_2nu = sigma * delta / aa;                       // \exp(2\nu) (FM 3.5)
-    Real exp_2psi = aa / sigma * sin_sq_theta;               // \exp(2\psi) (FM 3.5)
-    Real exp_neg2chi = exp_2nu / exp_2psi;                   // \exp(-2\chi) (cf. FM 2.15)
-    Real omega = 2.0*pgen.spin*r/aa;                         // \omega (FM 3.5)
-    Real var_a = sqrt(1.0 + 4.0*SQR(pgen.l_peak)*exp_neg2chi);
-    Real var_b = 0.5 * log((1.0+var_a) / (sigma*delta/aa));
-    Real var_c = -0.5 * var_a;
-    Real var_d = -pgen.l_peak * omega;
-    logh = var_b + var_c + var_d;                            // (FM 3.4)
+    return fishbone_moncrief::Potential(pgen.spin, r, sin_theta, pgen.l_peak);
   } else { // Chakrabarti
     Real l = CalculateL(pgen, r, sin_theta);
     Real u_t = CalculateCovariantUT(pgen, r, sin_theta, l);
@@ -1397,6 +1381,12 @@ static void CalculateVelocityInTiltedTorus(struct torus_pgen pgen,
 KOKKOS_INLINE_FUNCTION
 static void CalculateVelocityInTorus(struct torus_pgen pgen,
                                     Real r, Real sin_theta, Real *pu0, Real *pu3) {
+  if (pgen.fm_torus) {
+    const auto orbit = fishbone_moncrief::Orbit(pgen.spin, r, sin_theta, pgen.l_peak);
+    *pu0 = orbit.ut;
+    *pu3 = orbit.ut*orbit.omega;
+    return;
+  }
   // Compute BL metric components
   Real sin_sq_theta = SQR(sin_theta);
   Real cos_sq_theta = 1.0 - sin_sq_theta;
@@ -1412,28 +1402,11 @@ static void CalculateVelocityInTorus(struct torus_pgen pgen,
 
   Real u0 = 0.0, u3 = 0.0;
   // Compute non-zero components of 4-velocity
-  if (pgen.fm_torus) {
-    Real exp_2nu = sigma * delta / aa;                 // \exp(2\nu) (FM 3.5)
-    Real exp_2psi = aa / sigma * sin_sq_theta;         // \exp(2\psi) (FM 3.5)
-    Real exp_neg2chi = exp_2nu / exp_2psi;             // \exp(-2\chi) (cf. FM 2.15)
-    Real u_phi_proj_a = 1.0 + 4.0*SQR(pgen.l_peak)*exp_neg2chi;
-    Real u_phi_proj_b = -1.0 + sqrt(u_phi_proj_a);
-    Real u_phi_proj = sqrt(0.5 * u_phi_proj_b);        // (FM 3.3)
-    u_phi_proj *= (pgen.prograde) ? 1.0 : -1.0;
-    Real u3_a = (1.0+SQR(u_phi_proj)) / (aa*sigma*delta);
-    Real u3_b = 2.0*pgen.spin*r * sqrt(u3_a);
-    Real u3_c = sqrt(sigma/aa) / sin_theta;
-    u3 = u3_b + u3_c * u_phi_proj;
-    Real u0_a = (SQR(g_03) - g_00*g_33) * SQR(u3);
-    Real u0_b = sqrt(u0_a - g_00);
-    u0 = -1.0/g_00 * (g_03*u3 + u0_b);
-  } else { // Chakrabarti torus
-    Real l = CalculateL(pgen, r, sin_theta);
-    Real u_0 = CalculateCovariantUT(pgen, r, sin_theta, l); // u_t
-    Real omega = -(g_03 + l*g_00)/(g_33 + l*g_03);
-    u0 = (g00 - l*g03) * u_0; // u^t
-    u3 = omega * u0; // u^p
-  }
+  Real l = CalculateL(pgen, r, sin_theta);
+  Real u_0 = CalculateCovariantUT(pgen, r, sin_theta, l); // u_t
+  Real omega = -(g_03 + l*g_00)/(g_33 + l*g_03);
+  u0 = (g00 - l*g03) * u_0; // u^t
+  u3 = omega * u0; // u^p
   *pu0 = u0;
   *pu3 = u3;
   return;

@@ -36,18 +36,21 @@ def keplerian_ell(r):
 
 @unittest.skipUnless(EXE, 'set ATHENA_DIAGNOSTICS_EXE to the dynbbh binary')
 class IsolatedKerr(unittest.TestCase):
-    def run_initial_data(self, ranks):
+    def run_initial_data(self, ranks, fm=False):
         blocks = control_input(read_header(ROOT/'scripts/circumbinary_mad/aligned_reference.par'),
                                zoom=False, compact=True)
         blocks = {k: v for k, v in blocks.items() if not k.startswith('refined_region')}
+        extent = 72 if fm else 24
+        if fm:
+            blocks['problem'].update(fm_torus='true', r_edge=20., r_peak=42.05, pert_amp=0.)
         for d in range(1, 4):
-            blocks['mesh'].update({f'nx{d}': 48, f'x{d}min': -24, f'x{d}max': 24})
+            blocks['mesh'].update({f'nx{d}': 48, f'x{d}min': -extent, f'x{d}max': extent})
             blocks['meshblock'][f'nx{d}'] = 12
         blocks['time']['nlim'] = 0
         blocks['problem'].update(flux_diagnostics='false', user_hist='false')
         for i, variable in enumerate(('adm', 'mhd_w_bcc'), 1):
             blocks[f'output{i}'] = dict(file_type='tab', variable=variable, dt=1,
-                                        slice_x2=0.5, slice_x3=1.5, data_format='%24.16e')
+                                        slice_x2=extent/48, slice_x3=3*extent/48, data_format='%24.16e')
         with tempfile.TemporaryDirectory() as temp:
             indir = Path(temp)
             deck = indir/'input'
@@ -63,6 +66,35 @@ class IsolatedKerr(unittest.TestCase):
                 ix = np.argsort(raw['x1v'])
                 tables.update({k: v[ix] for k, v in raw.items() if isinstance(v, np.ndarray)})
         return tables
+
+    def test_fishbone_moncrief_angular_momentum_and_enthalpy(self):
+        # Use the Killing integrals from the reconstructed CKS four-velocity.
+        # At the pressure maximum the orbit is Keplerian, fixing L = u^t u_phi.
+        table = self.run_initial_data(1, fm=True)
+        peak = 42.05
+        omega_k = 1/(peak**1.5 + SPIN)
+        gtt, gtp, gpp = -1 + 2/peak, -2*SPIN/peak, peak**2 + SPIN**2*(1 + 2/peak)
+        ut2 = -1/(gtt + 2*gtp*omega_k + gpp*omega_k**2)
+        ell = ut2*(gtp + gpp*omega_k)
+        disk_cells, first_integral = 0, []
+        for i, x in enumerate(table['x1v']):
+            if table['dens'][i] < 2e-3:
+                continue
+            y, z = 1.5, 4.5
+            _, g = metric(x, y, z)
+            gi = np.linalg.inv(g)
+            projected = np.array([table['vel'+axis][i] for axis in 'xyz'])
+            ut = np.sqrt((1 + projected @ g[1:, 1:] @ projected) * -gi[0, 0])
+            u = np.r_[ut, projected + ut*gi[0, 1:]/gi[0, 0]]
+            cov = g @ u
+            omega = (x*u[2] - y*u[1])/((x*x + y*y)*ut)
+            np.testing.assert_allclose(ut*(x*cov[2] - y*cov[1]), ell, rtol=5e-12)
+            gamma = 1.44444444444
+            h = 1 + gamma/(gamma - 1)*table['press'][i]/table['dens'][i]
+            first_integral.append(np.log(h/ut) + ell*omega)
+            disk_cells += 1
+        self.assertGreater(disk_cells, 12)
+        self.assertLess(np.ptp(first_integral), 2e-10)
 
     def test_metric_rotation_law_and_seed(self):
         table = self.run_initial_data(1)
