@@ -25,6 +25,8 @@ from athena_read import hst
 FLUX = "phiB_BH1_Kerr"
 MDOT = "M0_net_in_moving_BH1_Kerr"
 VALID = "valid_BH1_Kerr"
+KS5_FLUX = "phiB_BH1_KS5"
+KS5_VALID = "valid_BH1_KS5"
 GAUSSIAN = math.sqrt(4 * math.pi)
 PHI_ROUNDOFF = 64 * np.finfo(float).eps * 62.1
 REFERENCES = {
@@ -60,8 +62,12 @@ def load_series(history, cyclic):
         raise ValueError("Zoom event counter decreased in the retained history branch")
     ct = {k: history[k] for k in ("ct_nonfinite", "ct_divB_relative", "ct_face_B_max")
           if k in history}
-    return {"t": t, "ct": ct, "flux": flux, "rate": rate, "phi": phi, "good": good,
-            "zone": zone, "event": event, "known": valid_event & valid_zone}
+    series = {"t": t, "ct": ct, "flux": flux, "rate": rate, "phi": phi, "good": good,
+              "zone": zone, "event": event, "known": valid_event & valid_zone}
+    if KS5_FLUX in history and KS5_VALID in history:
+        kflux = history[KS5_FLUX]
+        series["ks5"] = np.where((history[KS5_VALID] == 1) & (kflux >= 0), kflux, np.nan)
+    return series
 
 
 def bracket(series, knots, max_gap):
@@ -78,7 +84,9 @@ def bracket(series, knots, max_gap):
     good = represented & series["good"][idx] & series["good"][idx + 1]
     frac = (mid - t[idx]) / width
     values = {}
-    for key in ("flux", "rate", "phi"):
+    for key in ("flux", "rate", "phi", "ks5"):
+        if key not in series:
+            continue
         # Interpolate the per-snapshot ratio itself to integrate the literature statistic.
         x, y = series[key][idx], series[key][idx + 1]
         val = np.full(len(idx), np.nan)
@@ -135,10 +143,17 @@ def fixed_onsets(fixed, end, max_gap, hold=12.0):
         "initial_net_mdot_at_t0": None if baseline is None else float(baseline),
         "threshold": threshold, "first_sample_M": start, "confirmed_M": confirmed,
     }
+    start, confirmed = (first_run((fixed["phi"] >= 1) & (fixed["rate"] > threshold))
+                        if threshold is not None else (None, None))
+    onsets["fixed_phi_ge_1_and_mdot_gt_10x_initial"] = {
+        "phi_threshold": 1.0, "net_mdot_threshold": threshold,
+        "first_sample_M": start, "confirmed_M": confirmed,
+    }
     return onsets
 
 
-def compare(fixed, cyclic, start=None, end=None, settle=0.0, max_gap=3.0, late_start=None):
+def compare(fixed, cyclic, start=None, end=None, settle=0.0, max_gap=3.0, late_start=None,
+            reporting_windows=()):
     """Use the union of both time grids, windows and settling cuts for exact common exposure."""
     tf, tc = fixed["t"], cyclic["t"]
     lo, hi = max(tf[0], tc[0]), min(tf[-1], tc[-1])
@@ -150,6 +165,9 @@ def compare(fixed, cyclic, start=None, end=None, settle=0.0, max_gap=3.0, late_s
         raise ValueError("Settling time must be nonnegative and maximum allowed gap positive")
     if late_start is not None and not math.isfinite(late_start):
         raise ValueError("Candidate late start must be finite")
+    for lower, upper in reporting_windows:
+        if not (math.isfinite(lower) and math.isfinite(upper) and lower < upper):
+            raise ValueError("Reporting windows need finite, increasing bounds")
 
     z, e = cyclic["zone"], cyclic["event"]
     # A return time is bracketed by two consecutive telemetry samples. Use the later
@@ -161,6 +179,7 @@ def compare(fixed, cyclic, start=None, end=None, settle=0.0, max_gap=3.0, late_s
     leaves = np.flatnonzero(adjacent & (z[:-1] == 0) & (z[1:] > 0))
     onsets = fixed_onsets(fixed, end, max_gap)
     extra_knots = [start, end, (start + end) / 2]
+    extra_knots.extend(cut for span in reporting_windows for cut in span)
     extra_knots.extend(row["confirmed_M"] for row in onsets.values() if row["confirmed_M"] is not None)
     if late_start is not None and start < late_start < end:
         extra_knots += [late_start, (late_start + end) / 2]
@@ -198,6 +217,20 @@ def compare(fixed, cyclic, start=None, end=None, settle=0.0, max_gap=3.0, late_s
                 "difference": difference,
                 "fraction_of_fixed": difference/abs(ref) if difference is not None and ref and reliable_scale else None,
             }
+        if "ks5" in vf and "ks5" in vc:
+            base = mask & ppos[selection]
+            use = base & np.isfinite(vf["ks5"][selection]) & np.isfinite(vc["ks5"][selection])
+            weights = dt[selection][use]
+            support = {"common_exposure_M": float(weights.sum()),
+                       "omitted_horizon_exposure_M": float(dt[selection][base & ~use].sum())}
+            for label, values in (("fixed", vf), ("cyclic", vc)):
+                support[label] = {
+                    name: float(np.average(values[key][selection][use], weights=weights))
+                    if len(weights) else None
+                    for key, name in (("flux", "horizon_half_unsigned_HL"),
+                                      ("ks5", "KS5_half_unsigned_HL"))
+                }
+            summary["ks_radius_5_M_and_horizon"] = support
         return summary
 
     def window(a, b):
@@ -249,8 +282,8 @@ def compare(fixed, cyclic, start=None, end=None, settle=0.0, max_gap=3.0, late_s
             result["late_candidate"] = window(late, end)
             result["late_halves"] = [window(late, middle), window(middle, end)]
 
-    # Each row provides an independent physical-time visit for inspecting phase
-    # differences. Last open return is explicitly marked; clipped visits remain visible.
+    # Finest visits may be temporally correlated. Keep their chronology and flag
+    # incomplete visits separately from intervals rejected inside a complete visit.
     change = np.flatnonzero(np.diff(e) != 0)
     for i in enters:
         leave = np.searchsorted(leaves, i)
@@ -261,31 +294,45 @@ def compare(fixed, cyclic, start=None, end=None, settle=0.0, max_gap=3.0, late_s
             continue
         left, right = np.searchsorted(mid, [tc[i], last])
         visit = slice(left, right)
+        relaxed_values = matched(relaxed[visit], visit)
+        duration = max(0.0, min(last, end) - max(tc[i] + settle, start))
+        exposure = relaxed_values["fixed"]["positive_rate_exposure_M"]
         result["visits"].append({
             "event": int(e[i]), "first_observed_M": float(tc[i]), "last_observed_M": float(last),
             "complete_in_window": bool(finished and tc[i] >= start and last <= end),
-            "early": matched(early[visit], visit), "relaxed": matched(relaxed[visit], visit),
+            "relaxed_duration_in_window_M": float(duration),
+            "relaxed_positive_coverage_fraction": float(exposure/duration) if duration > 0 else None,
+            "early": matched(early[visit], visit), "relaxed": relaxed_values,
         })
     def visit_effects(visits):
         # Difference of paired residuals subtracts fixed-run evolution over the
         # same two windows. Equal visit weights describe the transition response.
-        offsets, changes = [], []
+        offsets, changes, full_offsets, full_fractional = [], [], [], []
         for visit in visits:
             if visit["complete_in_window"]:
                 early_offset = visit["early"]["cyclic_minus_fixed"]["mean_instantaneous_phi"]["difference"]
                 late_offset = visit["relaxed"]["cyclic_minus_fixed"]["mean_instantaneous_phi"]["difference"]
                 if late_offset is not None:
                     offsets.append(late_offset)
+                    coverage = visit["relaxed_positive_coverage_fraction"]
+                    if coverage is not None and math.isclose(coverage, 1.0, abs_tol=1.e-10):
+                        full_offsets.append(late_offset)
+                        frac = visit["relaxed"]["cyclic_minus_fixed"]["mean_instantaneous_phi"]["fraction_of_fixed"]
+                        if frac is not None:
+                            full_fractional.append(frac)
                     if early_offset is not None:
                         changes.append(early_offset - late_offset)
 
         def distribution(values):
             if not values:
-                return {"visits": 0, "mean": None, "range": None}
+                return {"visits": 0, "mean": None, "range": None, "sample_std": None}
             return {"visits": len(values), "mean": float(np.mean(values)),
-                    "range": [min(values), max(values)]}
+                    "range": [min(values), max(values)],
+                    "sample_std": float(np.std(values, ddof=1)) if len(values) >= 2 else None}
 
         return {"phi_relaxed_cyclic_minus_fixed": distribution(offsets),
+                "phi_relaxed_cyclic_minus_fixed_full_coverage": distribution(full_offsets),
+                "phi_relaxed_fraction_of_fixed_full_coverage": distribution(full_fractional),
                 "phi_early_minus_relaxed_after_subtracting_fixed": distribution(changes)}
 
     for row in onsets.values():
@@ -302,6 +349,17 @@ def compare(fixed, cyclic, start=None, end=None, settle=0.0, max_gap=3.0, late_s
         result["late_completed_return_effects"] = visit_effects(
             [v for v in result["visits"] if v["first_observed_M"] >= late_start]
         )
+    result["preregistered_windows"] = []
+    for lower, upper in reporting_windows:
+        lo, hi = max(start, lower), min(end, upper)
+        entry = {"requested_M": [lower, upper], "common_window_complete": lo == lower and hi == upper,
+                 "observed": None}
+        if lo < hi:
+            entry["observed"] = window(lo, hi)
+            entry["observed"]["completed_return_effects"] = visit_effects(
+                [v for v in result["visits"] if v["first_observed_M"] >= lo and v["last_observed_M"] <= hi]
+            )
+        result["preregistered_windows"].append(entry)
     return result
 
 
@@ -399,6 +457,8 @@ def main():
     p.add_argument("--start", type=float, help="Physical start time in M")
     p.add_argument("--end", type=float, help="Physical end time in M")
     p.add_argument("--late-start", type=float, help="First time in a candidate settled analysis window (M)")
+    p.add_argument("--window", type=float, nargs=2, metavar=("START", "END"), action="append",
+                   default=[], help="Prespecified physical reporting interval in M (repeatable)")
     p.add_argument("--max-gap", type=float, default=3, help="Largest accepted HST interval (M; default 3)")
     p.add_argument("--settle-time", type=float, required=True, help="Time to exclude after a recorded finest return (M)")
     p.add_argument("--torus-radii", type=float, nargs=2, metavar=("INNER", "PEAK"),
@@ -422,7 +482,8 @@ def main():
             if dest.resolve() in (a.fixed.resolve(), a.cyclic.resolve()):
                 p.error("Use a separate directory for compact extracts")
             fields = [k for k in data if k in ("time", "dt", "zoom_zone", "zoom_event",
-                                                FLUX, MDOT, VALID, "reason_BH1_Kerr")
+                                                FLUX, MDOT, VALID, "reason_BH1_Kerr",
+                                                KS5_FLUX, KS5_VALID, "reason_BH1_KS5")
                       or k.startswith("ct_")]
             with dest.open("w") as stream:
                 stream.write("# Athena++ history data\n")
@@ -430,7 +491,7 @@ def main():
                 np.savetxt(stream, np.column_stack([data[k] for k in fields]), fmt="%.17g")
         del data
     fixed, cyclic = series
-    result = compare(fixed, cyclic, a.start, a.end, a.settle_time, a.max_gap, a.late_start)
+    result = compare(fixed, cyclic, a.start, a.end, a.settle_time, a.max_gap, a.late_start, a.window)
     if a.torus_radii:
         result["torus_radii_M"] = a.torus_radii
     out = json.dumps(result, indent=2, allow_nan=False)
