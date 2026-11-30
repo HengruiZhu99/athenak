@@ -159,14 +159,16 @@ double ProfileIntegral(double lo, double hi, double c, double h, int k) {
 
 // Exact bin averages of the family's momentum shape. AthenaK's angular moments
 // (moment_order = 4) then match the elliptic solve's moments to fourth order.
+// `edges` holds the nmu + 1 band edges in mu; empty means the uniform grid.
 void FamilyBins(const Torus& t, const boltzmann::Boltzmann& p, std::vector<double>& band,
-                std::vector<double>& sector) {
+                std::vector<double>& sector, const std::vector<double>& edges = {}) {
   const double total = ProfileIntegral(-1, 1, 0, 1, t.k);
   band.assign(p.nmu, 0);
   sector.assign(p.npsi, 0);
   double sum_band = 0, sum_sector = 0;
   for (int h = 0; h < p.nmu; ++h) {
-    const double lo = p.mu_min + h * p.dmu, hi = lo + p.dmu;
+    const double lo = edges.empty() ? p.mu_min + h * p.dmu : edges[h];
+    const double hi = edges.empty() ? lo + p.dmu : edges[h + 1];
     band[h] = (0.5 * (1 + t.s) * ProfileIntegral(lo, hi, t.mu0, t.dmu, t.k) +
                0.5 * (1 - t.s) * ProfileIntegral(lo, hi, -t.mu0, t.dmu, t.k)) /
               (t.dmu * total);
@@ -182,9 +184,15 @@ void FamilyBins(const Torus& t, const boltzmann::Boltzmann& p, std::vector<doubl
 }
 }  // namespace
 
+namespace {
+void FillPhotons(const Torus& t, MeshBlockPack* pack);
+}  // namespace
+
 void InitializePhotonTorus(MeshBlockPack* pack, ParameterInput* pin) {
   Torus t(pin->GetString("problem", "torus_file"));
   auto* photons = pack->pboltzmann;
+  if (photons->adaptive && !t.family)
+    throw std::runtime_error("the adaptive latitude map needs the smooth ring family");
   const auto& v = pack->pz4c->layout;
   if (v.centering != z4c::Z4cGridCentering::vertex ||
       z4c_irisk::SelectAdmMap(pack->z4c_symmetry) !=
@@ -223,11 +231,28 @@ void InitializePhotonTorus(MeshBlockPack* pack, ParameterInput* pin) {
   pack->pz4c->ApplyVertexAxisRegularity(pack->pz4c->u0, 0, "initial_data");
   pack->pz4c->ReconstructAxisParityGhosts();
   pack->pz4c->Z4cToADM(pack);
+  FillPhotons(t, pack);
+  // The family is known in closed form, so the map is fitted to its own
+  // projection and the projection repeated on the fitted map.
+  const int passes = photons->adaptive ? pin->GetOrAddInteger("boltzmann", "map_passes", 3) : 0;
+  for (int pass = 0; pass < passes; ++pass) {
+    photons->BuildMap(pack->pmesh->time);
+    photons->AdaptMap(pack->pmesh->time, 0);
+    photons->BuildMap(pack->pmesh->time);
+    FillPhotons(t, pack);
+  }
+}
+
+namespace {
+void FillPhotons(const Torus& t, MeshBlockPack* pack) {
+  auto* photons = pack->pboltzmann;
+  const auto b = pack->pmesh->mb_indcs;
+  auto size = pack->pmb->mb_size.h_view;
   auto metric = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(),
                                                     pack->padm->u_adm);
   auto u = create_mirror(photons->u);
   Kokkos::deep_copy(u, 0.);
-  std::vector<double> mass(photons->nang), band, sector;
+  std::vector<double> mass(photons->nang), band, sector, edges;
   if (t.family) FamilyBins(t, *photons, band, sector);
   for (int m = 0; m < pack->nmb_thispack; ++m) {
     for (int j = b.js - 1; j <= b.je + 1; ++j)
@@ -244,6 +269,10 @@ void InitializePhotonTorus(MeshBlockPack* pack, ParameterInput* pin) {
             double psi4 = nq == 2 ? std::pow(t.Eval(rho, z)[0], 4)
                                   : metric(m, adm::ADM::I_ADM_GZZ, 0, j, i);
             if (t.family) {
+              if (photons->adaptive) {
+                photons->MapEdges(rho, z, edges);
+                FamilyBins(t, *photons, band, sector, edges);
+              }
               const double scale = e * rho * std::pow(psi4, 1.5) /
                                    (nq * nq * photons->dmu * photons->dpsi);
               for (int n = 0; n < photons->nang; ++n)
@@ -281,10 +310,13 @@ void InitializePhotonTorus(MeshBlockPack* pack, ParameterInput* pin) {
   }
   Kokkos::deep_copy(photons->u, u);
 }
+}  // namespace
 
 void AuditPhotonTorus(MeshBlockPack* pack, ParameterInput* pin) {
   std::string prefix = pin->GetOrAddString("problem", "torus_audit_prefix", "");
   if (prefix.empty()) return;
+  if (pack->pboltzmann->adaptive)
+    throw std::runtime_error("the torus audit integrates uniform cosine bins");
   auto sz = pack->pmb->mb_size.h_view;
   auto a = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(),
                                                pack->pz4c->u_adm_native);

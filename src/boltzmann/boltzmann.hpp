@@ -1,6 +1,9 @@
 #ifndef BOLTZMANN_BOLTZMANN_HPP_
 #define BOLTZMANN_BOLTZMANN_HPP_
+#include <vector>
+
 #include "boltzmann/geometry.hpp"
+#include "boltzmann/momentum_map.hpp"
 #include "boltzmann/polar_quadrature.hpp"
 #include "boltzmann/source_projection.hpp"
 #include "bvals/bvals.hpp"
@@ -72,6 +75,28 @@ class Boltzmann {
   Real dt_all_bins = 0, limiter[4] = {};
   void Ghosts(bool coarse_only = false);
   void ReflectEquatorialFlux();
+  // latitude = adaptive: the bands follow the radiation through a smooth map
+  // of the latitude grid (momentum_map.hpp). The table holds map_slot::count
+  // entries per (cell, band) at the time of the last BuildMap.
+  bool adaptive = false;
+  MapShape map_shape{};
+  ControlLattice lattice{};
+  // Steps over which the map ramps to a newly measured state; the next
+  // measurement follows the end of the ramp. Zero freezes the initial map.
+  int adapt_interval = 0;
+  Real ramp_start = 0, ramp_time = 0, map_clock = 0, map_prior = 1e-6, map_lag = 0.5;
+  DvceArray3D<Real> control;
+  HostArray3D<Real> control_host;
+  DvceArray5D<Real> map_table;
+  // Tabulate the map at one time on every cell, ghosts included.
+  void BuildMap(Real time);
+  // Measure the latitude distribution on the control lattice and ramp to it
+  // over `duration` from `time`. A zero duration adopts it at once.
+  void AdaptMap(Real time, Real duration);
+  // Host: mu at the nmu + 1 band edges of the last tabulated time.
+  void MapEdges(Real rho, Real z, std::vector<double>& mu) const;
+  void StoreMap(ParameterInput* pin) const;
+  void LoadMap(ParameterInput* pin);
 
  private:
   // Four face characteristic fields and the cell redshift coefficient.
@@ -86,6 +111,11 @@ class Boltzmann {
   DvceArray5D<Real> inverse_budget, source_moments;
   DvceArray2D<SourceStencil> radial_source_weights;
   bool speed_cache_valid = false, source_free = false;
+  // Blend of the two control epochs at the last tabulated time and its rate.
+  Real map_blend = 1, map_rate = 0;
+  bool map_valid = false;
+  DvceArray4D<Real> map_fields;
+  DvceArray2D<Real> sector_weights;
   MeshBoundaryValuesCC* boundary;
   DvceArray5D<Real> accumulator, angular_mu, angular_psi, source;
   DvceFaceFld5D<Real> flux;

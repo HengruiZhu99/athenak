@@ -24,6 +24,9 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
   const bool theta_faces = theta_latitude && (latitude_parts & 4);
   const auto lat_source = latitude_source;
   const auto lat_faces = latitude_faces;
+  const bool mapped = adaptive;
+  const auto table = map_table;
+  const int bands = nmu;
   const bool multilevel = pack->pmesh->multilevel;
   const auto neighbors = pack->pmb->nghbr.d_view;
   const auto levels = pack->pmb->mb_lev.d_view;
@@ -157,6 +160,14 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
                 if (rule.offset + k != 0) lat[c++](m, n, 0, j, i) = weights[k];
               return;
             }
+            if (mapped) {
+              // Band-centre direction at the face, from the two cells on each
+              // side of it.
+              const int band = n / sectors;
+              mu = (9 * (table(m, band, 0, j, i) + table(m, band, 0, j - dj, i - di)) -
+                    table(m, band, 0, j + dj, i + di) -
+                    table(m, band, 0, j - 2 * dj, i - 2 * di)) / 16;
+            }
             Real s = sqrt(fmax(0., 1 - mu * mu)),
                  dir[3] = {s * cos(psi), s * sin(psi), mu};
             a[d](m, n, 0, j, i) = faces(m, d, j, i).Speed(dir);
@@ -171,6 +182,33 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
           Real mu = start + (n / sectors + 0.5) * dm,
                psi = (n % sectors + 0.5) * dp;
           const Geometry& g = cells(m, j, i);
+          if (mapped) {
+            using namespace map_slot;  // NOLINT
+            const int band = n / sectors;
+            auto at = [&](int slot) { return table(m, slot * bands + band, 0, j, i); };
+            // Latitude face: photon rate less the motion of the face itself.
+            if (band % hemisphere == 0) {
+              a[2](m, n, 0, j, i) = 0;
+            } else {
+              const Rates r = Characteristics(g, at(edge), psi);
+              a[2](m, n, 0, j, i) = (r.mu - at(edge_dt) - r.speed[0] * at(edge_dr) -
+                                     r.speed[1] * at(edge_dz)) / at(edge_jac);
+            }
+            Real mean = 0, weights[4]{};
+            for (int q = 0; q < 4; ++q) {
+              const Real v = at(weight + q) *
+                             Characteristics(g, at(node + q), n % sectors * dp).psi;
+              mean += v;
+              for (int k = 0; k < 4; ++k) weights[k] += v * at(basis + 4 * q + k);
+            }
+            a[3](m, n, 0, j, i) = mean;
+            const int first = static_cast<int>(at(offset));
+            int c = 0;
+            for (int k = 0; k < 4; ++k)
+              if (first + k != 0) polar[c++](m, n, 0, j, i) = weights[k];
+            a[4](m, n, 0, j, i) = Characteristics(g, at(centre), psi).redshift;
+            return;
+          }
           a[2](m, n, 0, j, i) =
               n / sectors % hemisphere == 0
                   ? 0
@@ -314,9 +352,12 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
             return;
           }
           PhaseFace face{d, m, hemisphere, sectors, state, speed, face_weights};
-          Real value = latitude_product
-                           ? face.PolarFlux(p, rules(p.band).offset, product_weights)
-                           : face.Product(p);
+          if (mapped) face.jacobian = table;
+          const int first =
+              mapped ? static_cast<int>(table(m, map_slot::offset * bands + p.band, 0, j, i))
+                     : rules(p.band).offset;
+          Real value = latitude_product ? face.PolarFlux(p, first, product_weights)
+                                        : face.Product(p);
           if (d < 4 || value < 0) {
             PhaseCell donor =
                 (d < 4 && value > 0) ? p.Shift(d, -1, sectors) : p;

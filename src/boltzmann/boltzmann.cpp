@@ -55,9 +55,13 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
   timestep_floor = pin->GetOrAddReal("boltzmann", "timestep_floor", 0.);
   cap_scale = pin->GetOrAddReal("boltzmann", "cap_scale", 1.);
   const auto latitude = pin->GetOrAddString("boltzmann", "latitude", "mu");
-  if (latitude != "mu" && latitude != "theta")
-    throw std::invalid_argument("boltzmann/latitude must be mu or theta");
+  if (latitude != "mu" && latitude != "theta" && latitude != "adaptive")
+    throw std::invalid_argument("boltzmann/latitude must be mu, theta or adaptive");
   theta_latitude = latitude == "theta";
+  adaptive = latitude == "adaptive";
+  if (adaptive && (transport_order != 4 || moment_order != 4 || rk != "ssprk104"))
+    throw std::invalid_argument(
+        "boltzmann/latitude=adaptive needs transport_order=4, moment_order=4 and ssprk104");
   latitude_parts = pin->GetOrAddInteger("boltzmann", "latitude_parts", theta_latitude ? 15 : 0);
   if (latitude_parts < 0 || latitude_parts > 15 || (latitude_parts && !theta_latitude))
     throw std::invalid_argument("boltzmann/latitude_parts must be a 4-bit mask with latitude=theta");
@@ -137,6 +141,62 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
   boundary = new MeshBoundaryValuesCC(pp, pin, false,
                                       transport_order == 4 && pp->pmesh->multilevel);
   boundary->InitializeBuffers(nang);
+  if (adaptive) {
+    const auto& mesh = pp->pmesh->mesh_size;
+    const Real root = (mesh.x1max - mesh.x1min) / pp->pmesh->mesh_indcs.nx1;
+    const Real spacing = pin->GetOrAddReal("boltzmann", "map_spacing", b.nx1 * root);
+    map_shape.concentration = pin->GetOrAddReal("boltzmann", "map_concentration", 0.8);
+    map_shape.edge = pin->GetOrAddReal("boltzmann", "map_edge", 0.5);
+    map_shape.coverage = pin->GetOrAddReal("boltzmann", "map_coverage", 3.);
+    map_shape.floor = pin->GetOrAddReal("boltzmann", "map_floor", 0.03);
+    map_shape.pole = pin->GetOrAddReal("boltzmann", "map_pole", 0.1);
+    map_prior = pin->GetOrAddReal("boltzmann", "map_prior", 1e-6);
+    adapt_interval = pin->GetOrAddInteger("boltzmann", "map_interval", 32);
+    map_lag = pin->GetOrAddReal("boltzmann", "map_lag", 0.5);
+    if (mesh.x1min != 0 || !(spacing > 0) ||
+        !(map_shape.concentration >= 0 && map_shape.concentration < 1) ||
+        !(map_shape.edge > 0 && map_shape.coverage > 0 && map_shape.floor > 0) ||
+        !(map_shape.pole > 0) ||
+        !(map_prior > 0) || !(map_lag > 0) || adapt_interval < 0)
+      throw std::invalid_argument(
+          "invalid adaptive latitude map (needs an axis at x1min=0)");
+    lattice.nr = std::max(1, static_cast<int>(std::lround(mesh.x1max / spacing)));
+    lattice.dr = mesh.x1max / lattice.nr;
+    lattice.nz = std::max(1, static_cast<int>(std::lround((mesh.x2max - mesh.x2min) / spacing)));
+    lattice.dz = (mesh.x2max - mesh.x2min) / lattice.nz;
+    lattice.z0 = mesh.x2min;
+    lattice.reflect = pp->pmesh->mesh_bcs[BoundaryFace::inner_x2] == BoundaryFlag::reflect;
+    control = DvceArray3D<Real>("latitude map control", 6, lattice.nz + 2 * kControlGhost,
+                                lattice.nr + 2 * kControlGhost);
+    // Until radiation is measured the prior alone gives the base grid.
+    auto prior = Kokkos::create_mirror_view(control);
+    const Real wide = 2 / map_shape.coverage;
+    for (int k = 0; k < 6; ++k)
+      for (int j = 0; j < prior.extent_int(1); ++j)
+        for (int i = 0; i < prior.extent_int(2); ++i)
+          prior(k, j, i) = k % 3 == 0 ? 1 : k % 3 == 1 ? 0.5 : 0.25 + wide * wide;
+    Kokkos::deep_copy(control, prior);
+    control_host = HostArray3D<Real>("latitude map control host", 6, prior.extent(1), prior.extent(2));
+    Kokkos::deep_copy(control_host, prior);
+    map_table = DvceArray5D<Real>("latitude map table", cap, map_slot::count * nmu, 1, nj, ni);
+    map_fields = DvceArray4D<Real>("latitude map fields", cap, 8, nj, ni);
+    // Sector means of (1, cos, sin, cos^2, cos sin) and their half-differences.
+    sector_weights = DvceArray2D<Real>("sector weights", npsi, 8);
+    auto sw = Kokkos::create_mirror_view(sector_weights);
+    auto mean = [&](int n, int l) {
+      const Real a = n * dpsi, e = a + dpsi;
+      return l == 0   ? (sin(e) - sin(a)) / dpsi
+             : l == 1 ? (cos(a) - cos(e)) / dpsi
+             : l == 2 ? 0.5 + (sin(2 * e) - sin(2 * a)) / (4 * dpsi)
+                      : (cos(2 * a) - cos(2 * e)) / (4 * dpsi);
+    };
+    for (int n = 0; n < npsi; ++n)
+      for (int l = 0; l < 4; ++l) {
+        sw(n, l) = mean(n, l);
+        sw(n, 4 + l) = 0.5 * (mean((n + 1) % npsi, l) - mean((n + npsi - 1) % npsi, l));
+      }
+    Kokkos::deep_copy(sector_weights, sw);
+  }
   weights = DvceArray2D<Real>("boltzmann_weights", nang, 10);
   auto w = Kokkos::create_mirror_view(weights);
   // Integrate the directional stress of a constant intensity exactly over each bin.
@@ -215,6 +275,13 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
 Boltzmann::~Boltzmann() { delete boundary; }
 
 TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
+  if (adaptive) {
+    // Time of the state entering each SSPRK(10,4) stage; stage zero and the
+    // accepted state after the tenth stage sit on step boundaries.
+    constexpr Real fraction[11] = {0, 0, 1. / 6, 1. / 3, 0.5, 2. / 3, 1. / 3, 0.5, 2. / 3,
+                                   5. / 6, 1};
+    BuildMap(pack->pmesh->time + (stage > 0 ? fraction[stage] * pack->pmesh->dt : 0));
+  }
   if (fixed_metric && speed_cache_valid && stage > 0 && stage < driver->nexp_stages)
     return TaskStatus::complete;
   const auto adm = pack->padm->adm;
@@ -235,6 +302,10 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
   const bool theta = theta_latitude && (latitude_parts & 8);
   const auto rules = polar_rules;
   const auto lat = latitude_moments;
+  const bool mapped = adaptive;
+  const auto table = map_table;
+  const auto sector_means = sector_weights;
+  const int bands = nmu;
   par_for(
       "boltzmann cell moments", DevExeSpace(), 0, last, b.js - 1, b.je + 1, b.is - 1, b.ie + 1,
       KOKKOS_LAMBDA(int m, int j, int i) {
@@ -244,7 +315,61 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
         g.Set(adm, m, j, i, rho, size.dx1, size.dx2, fourth);
         geo(m, j, i) = g;
         Real avg[10]{}, energy_sum = 0, compensation = 0;
-        for (int n = 0; n < count; ++n) {
+        for (int band = 0; mapped && band < bands; ++band) {
+          // Band weights are xi means of the direction functions on the map,
+          // times the sector means. Their half-differences give the in-bin
+          // covariance as on the uniform grid.
+          using namespace map_slot;  // NOLINT
+          const int k = band % hemisphere;
+          auto mean = [&](int slot, int q) {
+            return table(m, slot * bands + band - k + q, 0, j, i);
+          };
+          Real a[4], da[4];
+          for (int f = 0; f < 4; ++f) {
+            a[f] = mean(mean_s + f, k);
+            da[f] = k == 0 ? 0.5 * (-3 * mean(mean_s + f, 0) + 4 * mean(mean_s + f, 1) -
+                                    mean(mean_s + f, 2))
+                    : k == hemisphere - 1
+                          ? 0.5 * (3 * a[f] - 4 * mean(mean_s + f, k - 1) +
+                                   mean(mean_s + f, k - 2))
+                          : 0.5 * (mean(mean_s + f, k + 1) - mean(mean_s + f, k - 1));
+          }
+          // Order (s, s mu, mu, mu^2); the stress needs 1 - mu^2 as well.
+          const Real band_w[10] = {1 - a[3], 1 - a[3], a[1], 1 - a[3], a[1],
+                                   a[3],     1,        a[0], a[0],     a[2]};
+          const Real band_d[10] = {-da[3], -da[3], da[1], -da[3], da[1],
+                                   da[3],  0,      da[0], da[0],  da[2]};
+          const int base = (band - k) * sectors;
+          for (int sector = 0; sector < sectors; ++sector) {
+            const int n = band * sectors + sector;
+            const Real mean_u = state(m, n, 0, j, i);
+            const Real value = mean_u * domega / g.frame.volume;
+            auto at = [&](int q) { return state(m, base + q * sectors + sector, 0, j, i); };
+            const Real slope_mu =
+                k == 0 ? 0.5 * (-3 * at(0) + 4 * at(1) - at(2))
+                : k == hemisphere - 1 ? 0.5 * (3 * at(k) - 4 * at(k - 1) + at(k - 2))
+                                      : 0.5 * (at(k + 1) - at(k - 1));
+            const Real slope_psi =
+                0.5 * (state(m, band * sectors + (sector + 1) % sectors, 0, j, i) -
+                       state(m, band * sectors + (sector + sectors - 1) % sectors, 0, j, i));
+            const Real c = sector_means(sector, 0), sn = sector_means(sector, 1),
+                       c2 = sector_means(sector, 2), cs = sector_means(sector, 3);
+            const Real dc = sector_means(sector, 4), dsn = sector_means(sector, 5),
+                       dc2 = sector_means(sector, 6), dcs = sector_means(sector, 7);
+            const Real sec_w[10] = {c2, cs, c, 1 - c2, sn, 1, 1, c, sn, 1};
+            const Real sec_d[10] = {dc2, dcs, dc, -dc2, dsn, 0, 0, dc, dsn, 0};
+            const Real scale = domega / (12 * g.frame.volume);
+            for (int l = 0; l < 10; ++l)
+              if (l != 6)
+                avg[l] += value * band_w[l] * sec_w[l] +
+                          scale * (slope_mu * band_d[l] * sec_w[l] +
+                                   slope_psi * band_w[l] * sec_d[l]);
+            const Real y = value - compensation, next = energy_sum + y;
+            compensation = (next - energy_sum) - y;
+            energy_sum = next;
+          }
+        }
+        for (int n = 0; !mapped && n < count; ++n) {
           Real value = state(m, n, 0, j, i) * domega / g.frame.volume;
           for (int l = 0; l < 10; ++l) avg[l] += value * w(n, l);
           if (covariance) {

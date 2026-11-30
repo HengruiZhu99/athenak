@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "boltzmann/boltzmann.hpp"
 #include "mesh/mesh.hpp"
 #include "mesh/mesh_refinement.hpp"
@@ -35,8 +36,16 @@ TaskStatus Boltzmann::AcceptedStress(Driver* driver, int stage) {
   // Store the CFL bound of the accepted metric, as on a checkpoint restart.
   // Its characteristic fields are reused by the next first-stage flux.
   // On a prescribed metric only an occupancy-dependent bound changes in time.
-  if (transport_order == 4 && (!fixed_metric || timestep_floor > 0))
-    return FluxesFourth(driver, 0);
+  if (transport_order == 4 && (!fixed_metric || timestep_floor > 0 || adaptive))
+    status = FluxesFourth(driver, 0);
+  // Once a ramp has ended, measure the accepted state and start the next one.
+  // A new ramp leaves the map and its rate unchanged at its first instant.
+  const Real accepted = pack->pmesh->time + pack->pmesh->dt;
+  if (adaptive && adapt_interval > 0 && accepted >= ramp_start + ramp_time)
+    // The map trails the radiation by one ramp, so a ramp may not outlast the
+    // light crossing of map_lag control cells.
+    AdaptMap(accepted, std::min(adapt_interval * pack->pmesh->dt,
+                                map_lag * std::min(lattice.dr, lattice.dz)));
   return status;
 }
 
@@ -136,6 +145,7 @@ TaskStatus Boltzmann::RecvState(Driver*, int) {
 }
 void Boltzmann::Synchronize(Driver* driver) {
   speed_cache_valid = false;
+  map_valid = false;
   InitRecv(driver, -1);
   SendState(driver, -1);
   Clear(driver, -1);

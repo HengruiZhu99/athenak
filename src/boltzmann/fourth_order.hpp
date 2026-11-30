@@ -3,6 +3,7 @@
 #ifndef BOLTZMANN_FOURTH_ORDER_HPP_
 #define BOLTZMANN_FOURTH_ORDER_HPP_
 #include "athena.hpp"
+#include "boltzmann/momentum_map.hpp"
 
 namespace boltzmann {
 // SetNeighbors stores the coarser neighbor in the fine block's transverse
@@ -50,6 +51,9 @@ struct PhaseFace {
   // Theta latitude rule: mu-face weights (band, upwind side, stencil). Empty
   // for the uniform quartic in mu.
   DvceArray3D<Real> latitude;
+  // Adaptive latitude map: the per-cell table with each band's mean dmu/dxi.
+  // Empty on a grid whose bands have equal measure.
+  DvceArray5D<Real> jacobian;
 
   KOKKOS_INLINE_FUNCTION Real Mean(PhaseCell p) const {
     const Real right = p.Read(state, m, sectors);
@@ -117,11 +121,19 @@ struct PhaseFace {
             const Kokkos::Array<DvceArray5D<Real>, 3>& coeff) const {
     Real result = Product<true>(p);
     const Real v = p.Read(speed, m, sectors), center = Reconstruct(p, v);
+    // The cubic acts on the mean of f over dmu, the stored mean divided by the
+    // band measure. A uniform f then leaves only the mean-rate term.
+    const bool mapped = jacobian.extent(0) > 0;
+    const int bands = mapped ? jacobian.extent_int(1) / map_slot::count : 0;
+    auto measure = [&](int band) {
+      return jacobian(m, map_slot::jacobian * bands + band, 0, p.j, p.i);
+    };
     int c = 0;
     for (int k = 0; k < 4; ++k)
       if (offset + k != 0) {
+        const Real ratio = mapped ? measure(p.band) / measure(p.band + offset + k) : 1;
         result += p.Read(coeff[c++], m, sectors) *
-                  (Reconstruct(p.Shift(2, offset + k, sectors), v) - center);
+                  (ratio * Reconstruct(p.Shift(2, offset + k, sectors), v) - center);
       }
     return result;
   }

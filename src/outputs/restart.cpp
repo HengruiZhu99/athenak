@@ -223,6 +223,7 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
     pin->SetInteger("boltzmann_restart","npsi",photons->npsi);
     pin->SetInteger("boltzmann_restart","nmu",photons->nmu);
     pin->SetReal("boltzmann_restart","mu_min",photons->mu_min);
+    photons->StoreMap(pin);
   }
   if (pz4c != nullptr) {
     pm->pmb_pack->z4c_restart_state.config = pm->pmb_pack->z4c_symmetry;

@@ -147,6 +147,8 @@ TaskStatus Boltzmann::Update(Driver* driver, int stage) {
   auto flags = pack->pmb->mb_bcs.d_view;
   const auto faces = face_geometry;
   const Real start = mu_min;
+  const bool mapped = adaptive;
+  const auto table = map_table;
   const Real copies = pack->pmesh->mesh_bcs[BoundaryFace::inner_x2] == BoundaryFlag::reflect ? 2 : 1;
   // Accumulate the three scalar diagnostics in one pass over the same RK state.
   // The rightmost cell index is contiguous in the radiation and flux views.
@@ -167,7 +169,8 @@ TaskStatus Boltzmann::Update(Driver* driver, int stage) {
         if (j == b.js && flags(m, BoundaryFace::inner_x2) == BoundaryFlag::outflow)
           fb = fz(m, n, 0, j, i);
         energy += fr * s.dx2 + (ft - fb) * s.dx1;
-        const Real mu = start + (n / sectors + 0.5) * dm;
+        const Real mu = mapped ? table(m, n / sectors, 0, j, i)
+                               : start + (n / sectors + 0.5) * dm;
         if (fr != 0) fr *= mu * faces(m, 0, j, i + 1).killing_norm;
         if (ft != 0) ft *= mu * faces(m, 1, j + 1, i).killing_norm;
         if (fb != 0) fb *= mu * faces(m, 1, j, i).killing_norm;

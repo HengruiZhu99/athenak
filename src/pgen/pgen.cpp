@@ -132,6 +132,7 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
       photons->escaped_j=pin->GetReal("boltzmann_restart","escaped_j");
       photons->work=pin->GetReal("boltzmann_restart","metric_work");
     }
+    photons->LoadMap(pin);
   }
   int nrad = 0, nhydro = 0, nmhd = 0, nforce = 3, nadm = 0, nz4c = 0;
   if (phydro != nullptr) {
