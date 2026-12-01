@@ -19,6 +19,10 @@
 //                axis the radial stencil is centred across it on the step-1 quotients of
 //                the axis ghost columns (RadialStencilStart, axis_ghosts).
 //
+// The transport reconstructs the face value of u along rho and the latitude the same
+// way, as t q with q the quartic fitted to the weighted means (WeightedFace; design note
+// 2.7), so that its tails vanish with the weight.
+//
 // The functions here are the pointwise pieces of that conversion; they hold no Kokkos
 // views so the host unit test (tst/unit/boltzmann/angular_momentum_converter.cpp) runs
 // them without a device.
@@ -92,23 +96,22 @@ KOKKOS_INLINE_FUNCTION Real UnitMoment(Real a, int p) {
   return (hi - lo) / (p + 1);
 }
 
-// Weights c of the exact weighted inversion on unit cells [s, s + 1] of a coordinate t
-// that vanishes at s = 0. Given P_s = <t q>_s on the five cells s = first .. first + 4,
-// the quartic q with those means has the mean <q>_cell = sum_r c[r] P_{first + r} / h on
-// cells of width h. first may be negative (a stencil centred across the axis, t signed
-// in the ghost cells); with 0 a stencil node the system is regular. Returns false if it
-// is singular.
-KOKKOS_INLINE_FUNCTION bool WeightedInverse(int cell, int first, Real c[5]) {
-  // q = sum_l b_l tau^l with tau = t - (cell + 1/2); t = tau + cell + 1/2.
-  // Rows: <t tau^l>_s for each stencil cell s; the target row is <tau^l>_cell.
-  const Real centre = cell + 0.5;
+// Solves for the weights c of a linear functional of the quartic q fitted to five weighted
+// cell means: P_s = <t q>_s on the unit cells [s, s + 1], s = first .. first + 4, of a
+// coordinate t that vanishes at s = 0. q = sum_l b_l tau^l with tau = t - centre, and
+// target[l] is the functional applied to tau^l; then functional(q) = sum_r c[r] P_{first+r}.
+// first may be negative (a stencil across the axis, t signed in the ghost cells); with 0 a
+// stencil node the system is regular. Returns false if it is singular.
+KOKKOS_INLINE_FUNCTION bool WeightedFit(Real centre, int first, const Real target[5],
+                                        Real c[5]) {
+  // Rows: <t tau^l>_s for each stencil cell s, with t = tau + centre.
   Real m[5][6];
   for (int l = 0; l < 5; ++l) {
     for (int r = 0; r < 5; ++r) {
       const Real a = first + r - centre;
       m[l][r] = UnitMoment(a, l + 1) + centre * UnitMoment(a, l);
     }
-    m[l][5] = UnitMoment(-0.5, l);
+    m[l][5] = target[l];
   }
   // Solve M c = target (M[l][r] = A[r][l], the transposed fit matrix).
   for (int col = 0; col < 5; ++col) {
@@ -129,6 +132,24 @@ KOKKOS_INLINE_FUNCTION bool WeightedInverse(int cell, int first, Real c[5]) {
   }
   for (int r = 0; r < 5; ++r) c[r] = m[r][5] / m[r][r];
   return true;
+}
+
+// Weights c of the exact weighted inversion: the quartic q with the means P_s = <t q>_s on
+// the five cells s = first .. first + 4 has the mean <q>_cell = sum_r c[r] P_{first + r} / h
+// on cells of width h.
+KOKKOS_INLINE_FUNCTION bool WeightedInverse(int cell, int first, Real c[5]) {
+  Real target[5];
+  for (int l = 0; l < 5; ++l) target[l] = UnitMoment(-0.5, l);  // <tau^l>_cell
+  return WeightedFit(cell + 0.5, first, target, c);
+}
+
+// Weights c of the weighted face value: the same quartic q has the node value
+// t q = sum_r c[r] P_{first + r} at t = face (in cell widths; the common face of cells
+// face - 1 and face). This is the face value of the transported state k = t q itself,
+// reconstructed as a quintic that vanishes at t = 0 (the weighted flux reconstruction).
+KOKKOS_INLINE_FUNCTION bool WeightedFace(int face, int first, Real c[5]) {
+  const Real target[5] = {static_cast<Real>(face), 0, 0, 0, 0};  // t tau^l at tau = 0
+  return WeightedFit(face, first, target, c);
 }
 
 // First cell of the radial five-cell stencil: centred and inside the data range [lo, hi]

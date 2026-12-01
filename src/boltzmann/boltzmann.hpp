@@ -88,6 +88,7 @@ class Boltzmann {
   // factor rho, which discounts the cells next to the axis, where only numerical diffusion
   // tails can sit for a ring of finite J.
   bool occupancy_content = false;
+  bool weighted_reconstruction = false;
   DvceArray5D<Real> occupancy_scratch;  // energy mode with occupancy = content
   // Diagnostic: vertex source energy projected by the realizable fallback.
   bool source_fallback = true;
@@ -196,6 +197,9 @@ class Boltzmann {
   // Adaptive map only: xi mean of |mu| / |xi| per band (filled by BuildMap).
   DvceArray5D<Real> weight_ratio;
   DvceArray3D<Real> radial_inverse;
+  // Weighted flux reconstruction (boltzmann/flux_reconstruction = weighted): face weights
+  // by global radial face index and upwind side; the latitude ones are in latitude_faces.
+  DvceArray3D<Real> radial_face_weights;
   DvceArray2D<Real> band_inverse;
   DvceFaceFld5D<Real> flux;
   DvceArray3D<Geometry> geometry;

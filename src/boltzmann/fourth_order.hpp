@@ -54,6 +54,10 @@ struct PhaseFace {
   // Adaptive latitude map: the per-cell table with each band's mean dmu/dxi.
   // Empty on a grid whose bands have equal measure.
   DvceArray5D<Real> jacobian;
+  // Angular-momentum state, weighted flux reconstruction: radial face weights by global
+  // face index (origin + local i), upwind side and stencil cell. Empty otherwise.
+  DvceArray3D<Real> radial;
+  int origin = 0;
 
   KOKKOS_INLINE_FUNCTION Real Mean(PhaseCell p) const {
     const Real right = p.Read(state, m, sectors);
@@ -65,6 +69,13 @@ struct PhaseFace {
   KOKKOS_INLINE_FUNCTION Real Reconstruct(PhaseCell p, Real velocity) const {
     if (d == 4) return p.Read(state, m, sectors);
     int start = velocity >= 0 ? -3 : -2;
+    if (d == 0 && radial.extent(0) > 0) {
+      Real result = 0;
+      for (int k5 = 0; k5 < 5; ++k5)
+        result += radial(p.i + origin, start + 3, k5) *
+                  p.Shift(d, start + k5, sectors).Read(state, m, sectors);
+      return result;
+    }
     if (d == 2) {
       int k = p.band % hemisphere;
       const int side = start == -3 ? 0 : 1;

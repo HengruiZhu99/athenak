@@ -432,6 +432,53 @@ int main(int argc, char** argv) {
   ok = ok && sum_pass;
   std::printf("axis rings: summed L1 %.3e (one-sided %.3e)%s\n", l1_sym, l1_one,
               sum_pass ? "" : "  FAIL");
+  // Weighted flux reconstruction (WeightedFace): the face value of k = t q from the five
+  // weighted means of the transport's upwind stencils (cells face - 3 + side .. + 4, across
+  // the axis for face <= 2 + side). Checks: exact for every quartic q (so for every
+  // quintic k that vanishes at t = 0), including the stencils across the axis; the weights
+  // tend to the plain FV4 ones (the integral-constrained quartic of k) far from the zero,
+  // where the difference falls off as 1 / face.
+  {
+    const double plain[2][5] = {{2, -13, 47, 27, -3}, {-3, 27, 47, -13, 2}};
+    double exact = 0, far[3] = {0, 0, 0};
+    const int probes[3] = {16, 64, 256};
+    for (int face = 1; face <= 256; ++face)
+      for (int side = 0; side < 2; ++side) {
+        const int first = face - 3 + side;
+        Real c[5];
+        if (!am::WeightedFace(face, first, c)) {
+          ok = false;
+          continue;
+        }
+        for (int l = 0; l < 5; ++l) {
+          // q = (t - face + 0.3)^l; <t q> over [s, s + 1] by its antiderivative.
+          const double shift = face - 0.3;
+          auto moment = [&](double a) {  // integral of t (t - shift)^l dt at a
+            const double x = a - shift;
+            return std::pow(x, l + 2) / (l + 2) + shift * std::pow(x, l + 1) / (l + 1);
+          };
+          double value = 0, scale = 0;
+          for (int r = 0; r < 5; ++r) {
+            const double mean = moment(first + r + 1.) - moment(first + r);
+            value += c[r] * mean;
+            scale += std::fabs(c[r] * mean);
+          }
+          exact = std::max(exact, std::fabs(value - face * std::pow(0.3, l)) / scale);
+        }
+        for (int q = 0; q < 3; ++q)
+          if (face == probes[q])
+            for (int r = 0; r < 5; ++r)
+              far[q] = std::max(far[q], std::fabs(c[r] - plain[side][r] / 60));
+        if (face <= 3)
+          std::printf("  face %d side %d: %9.5f %9.5f %9.5f %9.5f %9.5f\n", face, side, c[0], c[1],
+                      c[2], c[3], c[4]);
+      }
+    const bool pass = exact < 1e-11 && far[0] < 0.04 && far[1] < far[0] / 3.5 &&
+                      far[2] < far[1] / 3.5;
+    ok = ok && pass;
+    std::printf("weighted face reconstruction: quartic residual %.1e; |c - plain| at face 16 / 64 "
+                "/ 256: %.2e %.2e %.2e%s\n", exact, far[0], far[1], far[2], pass ? "" : "  FAIL");
+  }
   std::printf(ok ? "converter orders: PASS\n" : "converter orders: FAIL\n");
   return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }

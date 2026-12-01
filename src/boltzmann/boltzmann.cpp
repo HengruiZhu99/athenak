@@ -207,6 +207,49 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
       for (int r = 0; r < 5; ++r) band(kh, r) = c[r];
     }
     Kokkos::deep_copy(band_inverse, band);
+    // Weighted flux reconstruction: the face value of k = t q with q the quartic fitted to
+    // the weighted means of the upwind five-cell stencil, t = rho (signed across the axis,
+    // the axis ghosts) and t = xi_h (inside the hemisphere).
+    const std::string reconstruction =
+        pin->DoesParameterExist("boltzmann", "flux_reconstruction")
+            ? pin->GetString("boltzmann", "flux_reconstruction")
+            : "weighted";
+    if (reconstruction != "plain" && reconstruction != "weighted")
+      throw std::invalid_argument("boltzmann/flux_reconstruction must be plain or weighted");
+    weighted_reconstruction = reconstruction == "weighted";
+    if (weighted_reconstruction) {
+      radial_face_weights = DvceArray3D<Real>("boltzmann radial face weights", indices, 2, 5);
+      auto faces = Kokkos::create_mirror_view(radial_face_weights);
+      Kokkos::deep_copy(faces, 0.);
+      for (int face = 1; face < indices; ++face)
+        for (int side = 0; side < 2; ++side) {
+          Real c[5];
+          if (!am::WeightedFace(face, face - 3 + side, c))
+            throw std::runtime_error("singular radial weighted face reconstruction");
+          for (int r = 0; r < 5; ++r) faces(face, side, r) = c[r];
+        }
+      Kokkos::deep_copy(radial_face_weights, faces);
+      latitude_faces = DvceArray3D<Real>("boltzmann latitude face weights", nmu, 2, 5);
+      auto lat = Kokkos::create_mirror_view(latitude_faces);
+      Kokkos::deep_copy(lat, 0.);
+      for (int b = 0; b < nmu; ++b) {
+        const int k = b % nmu_half;
+        if (k == 0) continue;  // mu = 0 or a pole: no flux
+        const bool reversed = mu_min < 0 && b < nmu_half;  // xi_h decreases with the band
+        for (int side = 0; side < 2; ++side) {
+          // The transport stencil: bands k + start .. k + start + 4 of the hemisphere.
+          const int start = std::max(-k, std::min(side - 3, nmu_half - k - 5));
+          Real c[5];
+          const bool regular = reversed
+              ? am::WeightedFace(nmu_half - k, nmu_half - 1 - (k + start + 4), c)
+              : am::WeightedFace(k, k + start, c);
+          if (!regular)
+            throw std::runtime_error("singular latitude weighted face reconstruction");
+          for (int r = 0; r < 5; ++r) lat(b, side, r) = c[reversed ? 4 - r : r];
+        }
+      }
+      Kokkos::deep_copy(latitude_faces, lat);
+    }
   }
   face_geometry = DvceArray4D<FaceGeometry>("boltzmann_face_geometry", cap, 2, nj, ni);
   geometry = DvceArray3D<Geometry>("boltzmann_geometry", cap, nj, ni);

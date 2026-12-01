@@ -43,6 +43,8 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
   // The angular-momentum state has no redshift source: no a[4], no sink share of the
   // donor budget and four flux passes.
   const bool sourceless = conserve_j;
+  const bool weighted_flux = weighted_reconstruction;
+  const auto radial_faces = radial_face_weights;
   using PhasePolicy = Kokkos::MDRangePolicy<DevExeSpace,
       Kokkos::Rank<4, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>;
   using Location = Kokkos::MaxLoc<Real, std::int64_t>;
@@ -418,7 +420,9 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
                                  : d == 0 ? latitude_x1
                                  : d == 1 ? latitude_x2
                                           : lat_source;
-    const auto face_weights = theta_faces && d == 2 ? lat_faces : DvceArray3D<Real>();
+    const auto face_weights = (theta_faces || weighted_flux) && d == 2 ? lat_faces
+                                                                       : DvceArray3D<Real>();
+    const auto radial_weights = weighted_flux && d == 0 ? radial_faces : DvceArray3D<Real>();
     Real clipped = 0, attempted = 0, at_pole = 0, at_axis = 0;
     const Real relax = cap_scale;
     Kokkos::parallel_reduce(
@@ -441,6 +445,10 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
           }
           PhaseFace face{d, m, hemisphere, sectors, state, speed, face_weights};
           if (mapped) face.jacobian = table;
+          if (radial_weights.extent(0) > 0) {
+            face.radial = radial_weights;
+            face.origin = static_cast<int>(sz(m).x1min / sz(m).dx1 + 0.5) - b.is;
+          }
           const int first =
               mapped ? static_cast<int>(table(m, map_slot::offset * bands + p.band, 0, j, i))
                      : rules(p.band).offset;

@@ -1,7 +1,7 @@
 # Angular-momentum state for the axisymmetric Boltzmann transport
 
 Status: implemented (branch `science/photon-jcons`), revised after independent verification and two
-rounds of code review, 2026-12-01.
+rounds of code review, 2026-12-01; weighted flux reconstruction (2.7) added the same day.
 Verification reports, scripts and measured orders: `docs/design/jcons_verification/`.
 
 ## Goal
@@ -69,8 +69,11 @@ i.e. the present state with the extra weight w = |mu| |xi| inside the mean. Tran
 
 * the d = 4 pass (redshift source), its `Characteristics` value a[4] (and the theta_source cubic) and its
   |a4| share of the donor budget are not computed; `source` stays identically zero;
-* every face speed a[0..3], the FV4 `Product`/`PolarFlux` reconstruction, the donor caps, the ALE map
-  terms, the equatorial flux pairing, the multilevel flux sharing and refluxing are unchanged and act on u.
+* every face speed a[0..3], the FV4 `Product`/`PolarFlux` product rule, the donor caps, the ALE map
+  terms, the equatorial flux pairing, the multilevel flux sharing and refluxing are unchanged and act on u;
+* the face value of u along rho and along the latitude is reconstructed with the weight divided out
+  (`boltzmann/flux_reconstruction = weighted`, the default of this state; `plain` is the FV4 quartic of u
+  itself). See 2.7. It changes face values only, so 2.1 holds as it stands.
 
 ### 2.1 Exact conservation (claim to be verified)
 
@@ -242,8 +245,12 @@ with signed cell positions (t < 0 in the ghosts):
 
 * Ghosts. Ghosts() fills the axis ghosts of u with the same band and the mirrored sector, s -> (3S/2 - 1 - s)
   mod S (psi -> pi - psi: n_rho = s cos psi flips, n_z and the band, mu = n_phi, the physical p_phi, stay).
-  W_hat is even (the map fields fold with rho = |x|; the cell-centred metric adapter covers is - 3 by its
-  interpolation from the vertex state). Step 1 already runs on the ghost columns; at ghost cell -1-k it gives
+  W_hat is even. Its axis ghost columns are formed from the mirrored interior points (FormSmoothWeight folds
+  the column index), so the ghost weight equals the mirrored interior weight bit for bit. Before, the ghost
+  columns read the cell-centred metric adapter directly; that is fourth order only down to is - 3, and the
+  second difference of column is - 3 read the second-order value at is - 4, so on a curved metric the ghost
+  quotient differed from the mirrored one at the 1e-6 level (not at all on the flat tests).
+  Step 1 already runs on the ghost columns; at ghost cell -1-k it gives
   P of the mirrored sector at cell k (the delta_rho differences of W_hat and of P0 both flip sign).
 * Parity. With the energy state e (it carries |rho|) and q = <xi_h e>, the continuation of a sector to signed
   rho < 0 is minus the mirrored sector's value at |rho|. With the signed weight t = rho, t q is then even and
@@ -389,6 +396,44 @@ least 12 bands per hemisphere for beams of this width (about 2.5 bands across th
 map), on every spatial level; uniform bands need more. The constructor warns below nmu_half = 12. The
 energy-mode results at the same grids (photon J drift 2-5 %) are the price on the other side.
 
+### 2.7 Weighted flux reconstruction
+
+Diagnosis (flat ring, N = 24, 12 x 24 adaptive bins, t = 12, per-bin dumps of u from `boltzmann_bins`). The
+excess energy of the axis cell is in the transported state, not in the recovery: the low-order energy
+u / <w> of the axis cell gives 2.06e-12 against 2.19e-12 from the converter and 3.76e-14 in the energy
+state. 78 % of it is in the mu = 0 band (mapped centre mu = 0.07), 83 % of that in one outgoing sector: the
+corner where both zeros of the weight w = |mu| rho meet. The amount of state there is small, 0.4 % of the
+peak of u, and the energy state has the same relative tail in its own variable (0.4 % of its peak in the
+same bin). The transport is linear in what it carries, so its tails are a fixed fraction of the peak of the
+transported variable; a tail of u reaching a cell where w is small holds energy u / w, amplified by
+w_peak / w_cell = (0.8 x 2.33) / (0.07 x 0.33) = 80 here. The FV4 quartic of u does not know that u must
+vanish with w, and the donor caps rectify its ringing (a negative face value reverses the flux, which the
+empty donor then cuts), so the tail of an under-resolved beam is pumped toward mu = 0 and toward the axis.
+
+Fix. Along rho and along the latitude the state is k = t q with t the coordinate that vanishes at the zero
+of the weight (t = rho, signed across the axis; t = xi_h inside the hemisphere) and q smooth. The face value
+is reconstructed as t_f q(t_f), with q the quartic fitted to the weighted means <t q>_s = u_s of the same
+upwind five cells the plain reconstruction uses (`WeightedFace`, the node-value counterpart of
+`WeightedInverse`; both share `WeightedFit`). The reconstructed k is a quintic that vanishes at t = 0. It is
+linear in u with weights that depend only on the face index and the upwind side:
+
+* radial: by global face index (the same on every level) and side, cells face - 3 + side .. face + 1 + side;
+  for faces 1-3 the stencil crosses the axis and reads the axis ghosts with signed t, the convention of the
+  symmetric axis reconstruction (2.2, same parity argument). Face 1, outward side: (-1, 14, 94, 14, -1) / 60;
+* latitude: by band and side, the stencil slid into the hemisphere as before; in the retrograde hemisphere
+  the weights are those of the mirrored face with the cells reversed. They go in the (band, side, cell) table
+  the theta rule uses (never both: the state requires latitude = mu or adaptive);
+* far from the zero the weights tend to the plain ones, (2, -13, 47, 27, -3) / 60, as 1 / face: maximum
+  difference 3.2e-2, 7.9e-3, 2.0e-3 at face 16, 64, 256. Both are fifth-order face values, so the formal
+  order is unchanged.
+
+The product rule (`Product`, `PolarFlux`), the psi reconstruction, the caps and everything else are as
+before. A tail of the scheme is now a tail in q, i.e. of the size the energy state has, instead of in k.
+Not weighted: the transverse covariance terms of the product rule and the prolongation of u at level
+boundaries (both still act on k). Unit test (tst/unit/boltzmann/angular_momentum_converter.cpp): the weights
+reproduce t_f q(t_f) for every quartic q on faces 1-256, both sides, to 1.2e-14, and approach the plain
+weights at the rate above. Results in 4.1; cost in 3.
+
 ## 3. Cost
 
 Removes the d = 4 flux pass (one of five) and the a[4] characteristic evaluations; the step bound loses the
@@ -419,6 +464,11 @@ the skipped map retabulations (68 against 96 calls, 4.4 s against 5.1 s) outweig
 recovery used the metric epoch and the map skip, that case ran 89 recoveries and took 4.61 / 4.59 s per step
 (+1 %), so K mode was cost-neutral there; it is now slightly cheaper. Without back-reaction the recovery runs
 10 times in 8 steps (0.4 s).
+
+Weighted flux reconstruction (2.7): two more small tables and a table read in place of the integer weights
+of the rho and latitude reconstructions. Serial flat ring, K state, per-step wall time from cycle 2 on, two
+reps, plain / weighted: N = 48, 12 x 24: 3.810, 3.797 / 3.807, 3.781 s; N = 24, 6 x 12: 0.3060, 0.3051 /
+0.3060, 0.3061 s. No measurable cost.
 
 ## 4. Tests
 
@@ -460,7 +510,26 @@ energy ~ 1 / rho_c (the radial counterpart of the mu = 0 band in latitude). At t
 axis, the axis cell's Eulerian energy density is 0.62 of the peak (one-sided 0.82; energy state 0.013) at
 N = 24 and 0.051 (energy state 0.0019) at N = 48: still in excess, and converging. (The one-sided run with a
 radial bound of the axis cell, removed since, gave 8.31 / 2.48 / 1.11 %, with that bound clip removing up to
-6.7 % of photon_E.) L1(rho E) against the exact straight-ray solution at t = 12:
+6.7 % of photon_E.) 
+With the weighted flux reconstruction of 2.7 (runs wf-*; the numbers above are the plain reconstruction with
+the symmetric axis recovery, runs sym-*), same decks, t <= 12:
+
+| N | E budget max, plain | weighted | axis-cell E / peak at t = 12, plain | weighted | energy state | max dJ / J, weighted |
+|---|---|---|---|---|---|---|
+| 24 | 8.33 % | 1.86 % | 0.62 | 0.084 | 0.0125 | 1.4e-15 |
+| 36 | 2.52 % | 0.50 % | 0.110 | 0.011 | 0.0038 | 2.2e-15 |
+| 48 | 1.11 % | 0.35 % | 0.051 | 0.0010 | 0.0019 | 2.9e-15 |
+
+The K state's energy error is now 1.2-1.4 times the energy state's J error (1.35 / 0.40 / 0.30 %); with the
+plain reconstruction it was 3.7-6.3 times. At N = 48 the axis cell holds less than the energy state's. The limiter tallies fall as well (N = 24: bound clip
+0.52 -> 0.17 %, clamp 0.56 -> 0.42 % of photon_E). Other cases at N = 24, t <= 12, weighted: both streams
+0.38 % (the retrograde hemisphere stays the 3/7 mirror image of the prograde one to 3e-7, the spread of the
+initial data); two-level SMR of the axis block 0.90 %, J to 4.0e-15 (at t <= 6: 0.31 % against 0.20 % plain,
+so not an improvement before the axis passage). Energy mode is bit for bit the base build (history and
+binary dumps, 15 steps, 2 ranks), and tst/unit/boltzmann/evolution.py `angular_momentum` passes with the new
+default (residual 5.2e-15 on 1 rank, 3.3e-15 on 4).
+
+L1(rho E) against the exact straight-ray solution at t = 12 (plain reconstruction):
 energy 0.160 / 0.113 / 0.100, K 0.254 / 0.160 / 0.118 (N = 24 / 36 / 48); with 12 x 24 bins held fixed both
 are limited by the angular grid at this time (orders 0.4-1.1). Angular sweep at N = 24: nmu_half 6 / 12 / 24
 gives K energy error 46 / 12 / 12 %, energy-state J error 8.7 / 1.4 / 1.2 %.
@@ -477,8 +546,22 @@ timestep_floor 1e-6):
 | K, content | +8.7e-15 | 0.849 | 2562 | 368 s |
 | K, content, with the step-1 clip (5da918688) | +8.7e-15 | 0.849 | 2571 | 370 s |
 
+| K, content, symmetric axis recovery (1bc92018f) | +8.9e-15 | 0.849 | 2554 | 368 s |
+
 The cost per cycle is the same (0.14-0.15 s); the step count is the whole difference. occupancy = content
 changes nothing but the step (photon_E, J and the constraints agree with the intensity runs to 3 digits).
 Constraint norms at t = 40 (torus.z4c.user.hst): C-norm2 8.36 (K) against 7.68 (energy), H-norm2 2.17
 against 2.34. The step-1 clip changes the GPU run only in the fourth digit (photon_E 0.8491, C-norm2 8.357);
 its limiters stay below 0.3 % of photon_E (clamp max 0.28 %, bound clip max 0.08 %, corrected tally).
+The symmetric axis recovery alone did not bring the K run closer to the energy run: minimum lapse 0.1018 at
+t = 22.3 (one-sided 0.1015; energy 0.1036 at 21.8), lapse at t = 40 0.535 (0.535; 0.588), C-norm2 8.54 (8.36;
+7.68), H-norm2 2.27 (2.17; 2.34); the clamp maximum fell from 0.28 to 0.15 % of photon_E. The Eulerian energy
+density on the axis is 60-270 times the energy run's for t = 15-30 (one-sided: up to 3800 times), and the
+photon energy in the slice at t = 30 is 1.043 against 0.978. That is the transport defect of 2.7; the rerun
+with the weighted flux reconstruction is job 74873.
+
+J/M^2 = 0.5 member (mu0 = 0.0483, M_ADM 1.0542, same grid and settings, occupancy = content): both states form
+an apparent horizon at t = 23 (horizon mass 0.998 energy / 0.997 K, spin 0.566 / 0.558) and both abort at
+t = 24.1 with the device assert `invalid Boltzmann spatial metric`, so the abort is not a property of the K
+state. Up to t = 24 the energy state's J budget is +14.0 %, the K state's 4.7e-15; photon_E / E0 1.118 against
+1.200; the K clamp reaches 3.9 % of photon_E; cycles 1089 against 1386.

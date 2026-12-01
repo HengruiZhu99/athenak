@@ -92,10 +92,19 @@ void Boltzmann::FormSmoothWeight() {
   const bool mapped = adaptive;
   const auto ratio_table = weight_ratio;
   const int ni = u.extent_int(4);
+  const auto flags = pack->pmb->mb_bcs.d_view;
   par_for(
       "angular momentum smooth weight", DevExeSpace(), 0, pack->nmb_thispack - 1, 0, nmu - 1,
       b.js - 2, b.je + 2, 0, ni - 1, KOKKOS_LAMBDA(int m, int band, int j, int i) {
-        auto point = [&](int jj, int ii) {
+        // The weight is even across the axis. Its axis ghost columns read the mirrored
+        // interior points, so the ghost weight equals the mirrored interior weight bit for
+        // bit (the cell-centred metric is fourth order only down to is - 3, and the second
+        // difference of column is - 3 would read is - 4), and the step-1 quotient of a
+        // ghost column is that of the mirrored sector, as the symmetric axis
+        // reconstruction assumes.
+        const bool axis = flags(m, BoundaryFace::inner_x1) == BoundaryFlag::axis;
+        auto point = [&](int jj, int column) {
+          const int ii = axis && column < b.is ? 2 * b.is - 1 - column : column;
           const Real ratio = mapped ? ratio_table(m, band, 0, jj, ii) : 1;
           return ratio * sqrt(adm.g_dd(m, 2, 2, 0, jj, ii));
         };
