@@ -142,6 +142,9 @@ class Boltzmann {
   bool refine_alone = true;
   void FlagRefinement() const;
   void LoadMap(ParameterInput* pin);
+  // Recover energy_state from u (angular-momentum state only). Public because it holds
+  // extended device lambdas, which nvcc rejects inside private member functions.
+  void FormEnergyState();
 
  private:
   // Four face characteristic fields and the cell redshift coefficient.
@@ -174,8 +177,6 @@ class Boltzmann {
   long long metric_epoch = -1;
   // Adaptive map only: xi mean of |mu| / |xi| per band (filled by BuildMap).
   DvceArray5D<Real> weight_ratio;
-  // Recover energy_state from u (angular-momentum state only).
-  void FormEnergyState();
   DvceArray3D<Real> radial_inverse;
   DvceArray2D<Real> band_inverse;
   DvceFaceFld5D<Real> flux;
