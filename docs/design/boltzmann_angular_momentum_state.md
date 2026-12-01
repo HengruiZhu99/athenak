@@ -124,7 +124,7 @@ restart see the same v for the same state.
   <w> = <rho> <xi_h> <w_hat>; it needs only a fresh smooth weight (`EnsureSmoothWeight`, which also runs while
   the energy is pinned). Otherwise its reads of v (the occupancy comparisons of the bound, the multilevel
   coarse donors, step_diagnostic) compare v with threshold = -1, which v > -1 satisfies for any v >= 0, so a
-  stale v cannot change them. Why not v: the radial inversion is one-sided at the axis and bounded only in
+  stale v cannot change them. Why not v: the radial inversion was one-sided at the axis (when this was measured) and bounded only in
   latitude, so radiation passing a few cells off the axis rings into the axis cell. With timestep_floor =
   1e-6 that ringing marked the axis cell's near-pole bins occupied, and their psi rate ~ 1 / rho set the
   step: on the Delta psi = 10 deg, J/M^2 = 1 member (StellarAI, 24 x 48 adaptive bins, t = 40) the K run
@@ -232,6 +232,48 @@ adopted: clipping without the allowance (smooth L1 order drops to 2, Linf to 1),
 of clipping, and adding the hard per-band bounds R_p / (p + 1) <= v dxi <= R_p / p (both within 1 % of the
 adopted limiter, within one percentage point of photon_E, in the flat ring runs).
 
+Axis: symmetric reconstruction. The radial inversion of the cells next to the axis was first one-sided (cells
+0-4; axis-cell weights 2.98, -0.66, 0.31, -0.10, 0.014), and the latitude bounds, computed from the radially
+inverted quotient, inherit its ringing: when radiation passed a cell or two off the axis the axis cell overshot
+by a large factor (in the back-reacting J/M^2 = 1 run of 4.1 its Eulerian energy density reached 25 times its
+neighbour's and up to 1000 times the energy-state run's). The axis cell and cell 1 now use the centred
+five-cell stencil across the axis (cells -2..2 and -1..3) on the step-1 quotients of the axis ghost columns,
+with signed cell positions (t < 0 in the ghosts):
+
+* Ghosts. Ghosts() fills the axis ghosts of u with the same band and the mirrored sector, s -> (3S/2 - 1 - s)
+  mod S (psi -> pi - psi: n_rho = s cos psi flips, n_z and the band, mu = n_phi, the physical p_phi, stay).
+  W_hat is even (the map fields fold with rho = |x|; the cell-centred metric adapter covers is - 3 by its
+  interpolation from the vertex state). Step 1 already runs on the ghost columns; at ghost cell -1-k it gives
+  P of the mirrored sector at cell k (the delta_rho differences of W_hat and of P0 both flip sign).
+* Parity. With the energy state e (it carries |rho|) and q = <xi_h e>, the continuation of a sector to signed
+  rho < 0 is minus the mirrored sector's value at |rho|. With the signed weight t = rho, t q is then even and
+  the ghost P enters the weighted fit as it is. A distribution smooth in Cartesian coordinates near the axis
+  is F0 + x (a s cos psi - b mu sign x) / p_perp: the mirror-symmetric part (F0, giving e odd in rho) and the
+  mirror-odd part (a cos psi, a net radial momentum, even in rho) continue smoothly and the centred stencil
+  is exact for them; a net rotation (b) continues as rho |rho| within a band, because the band label is the
+  physical p_phi (the convention of the ghosts, the same the transport uses). A prograde-only distribution
+  that is smooth in Cartesian coordinates vanishes to all orders at the axis (its retrograde directions are
+  empty and at the axis all directions in the plane are equivalent), so the kink concerns only data with net
+  rotation at the axis and both hemispheres. A fully smooth continuation of that part would read the
+  opposite hemisphere's band in the ghosts (sign = both only; not done).
+* Weights. WeightedInverse with first = -2 (axis cell) and -1 (cell 1), tabulated with the others by global
+  index and offset. The systems are regular (0 is a node of the stencil, so the degenerate quintic, the
+  derivative of the node polynomial, is nonzero at t = 0) and better conditioned than the one-sided ones
+  (2e2 against 1.3e4); the axis-cell weights are 0.012, -0.20, 2.04, -0.079, 0.007.
+
+Converter unit test (both treatments; the one-sided reference run reproduces the previous output digit for
+digit): every smooth, mapped, outflow, layout and latitude-beam case keeps its orders, and the new mirror-odd
+fields (uniform+-asym, ghosts from the mirrored sector) are fourth order in L1 and third in the axis cell. With
+net rotation (uniform+rot, map_x+rot+asym) the axis cell and cell 1 are second order (relative first) and L1
+third; the absolute axis-cell error at N = 16 is 9e-5 (relative 1e-3). Rings near the axis, axis-cell error /
+peak, symmetric against one-sided: rings of half-width 0.8 cells at 1.6, 2.4 and 3.2 cells off the axis
+0.040 / 0.096, 0.0031 / 0.34, 0.0062 / 0.044 (N = 16); an axis-centred ring of half-width 0.8 cells 0.0085 /
+0.41; resolved rings centred 0-1 cells off the axis between 0.026 and 0.10 (one-sided 0.013-0.32); summed L1
+2.8e-3 against 9.8e-3. Tried and removed: a radial bound of the axis cell (latitude-limited low-order energies
+of cells 0-3, <q>_0 = (79 P_0 - P_1) / 48, odd continuation): with the one-sided stencil it reduced the
+overshoot only partly (0.34 -> 0.25), bounding cell 1 too clipped resolved peaks (cell-1 error up 15-300x),
+and with the symmetric stencil it only clipped correct values (0.0085 -> 0.071).
+
 No conversion is needed in psi: w does not depend on psi.
 
 ### 2.3 Initial data
@@ -338,7 +380,8 @@ at N = 48, through the axis passage to t = 12. At N = 24 the clamp grows to 8 % 
 passes the axis (negative lobes of the quartic in the nearly empty bands, clamped to zero); the energy
 budget of that run is +12 % at its maximum (4.1). Before the step-1 clip the clamp was 1.08 % at t = 0
 in every 12 x 24 run, almost all in the mu = 0 band (2.2). Use e_clip_dE / photon_E as the resolution
-monitor: above a few % the beams are not resolved in latitude.
+monitor: above a few % the beams are not resolved in latitude. The table was measured with the one-sided
+radial inversion at the axis (before the symmetric axis reconstruction of 2.2).
 
 At 6 bands the drift grows with spatial resolution near the axis (more cells where the latitude advection
 rate ~ 1 / rho is large); at 12 adaptive bands it does not. Guidance: K mode needs the adaptive map with at
@@ -406,10 +449,18 @@ plot_validation.py, figures jcons_budget.png and jcons_convergence.png). Budgets
 | two-level SMR (axis block) | 2.7e-3 | 8.0e-15 | 0.91 % |
 
 The energy state keeps E to 1e-10 and the K state J to round-off; each loses the other at truncation
-level. K's energy-budget error is 12.4 / 3.40 / 1.15 % at N = 24 / 36 / 48 (third order), the energy
-state's J error 1.35 / 0.40 / 0.30 %. It accumulates where the ring passes the axis (t = 7-11), where the
-latitude rate ~ 1 / rho moves k between bands; it does not change with the step-1 clip (2.2) or with the
-recovery (2.6), so it is a transport error. L1(rho E) against the exact straight-ray solution at t = 12:
+level. The energy state's J error is 1.35 / 0.40 / 0.30 % at N = 24 / 36 / 48. K's energy-budget error
+accumulates where the ring passes the axis (t = 7-11); with the one-sided axis inversion it was 12.4 / 3.40 /
+1.15 % (third order). Part of that was recovery, not transport (an earlier statement here said otherwise): the
+one-sided quartic overshot in the axis cell, and the positivity clamp of its negative lobes added energy. With
+the symmetric axis reconstruction (2.2) it is 8.33 / 2.52 / 1.11 % (orders 2.9, 2.8) and the clamp's maximum
+over t <= 12 falls from 8.3 to 0.56 % of photon_E at N = 24 (1.99 -> 0.36 % at N = 36, 0.37 % at N = 48). The
+rest is transport: numerical diffusion carries k = |mu| rho e into the axis cells, where each unit of k holds
+energy ~ 1 / rho_c (the radial counterpart of the mu = 0 band in latitude). At t = 12, with the ring at the
+axis, the axis cell's Eulerian energy density is 0.62 of the peak (one-sided 0.82; energy state 0.013) at
+N = 24 and 0.051 (energy state 0.0019) at N = 48: still in excess, and converging. (The one-sided run with a
+radial bound of the axis cell, removed since, gave 8.31 / 2.48 / 1.11 %, with that bound clip removing up to
+6.7 % of photon_E.) L1(rho E) against the exact straight-ray solution at t = 12:
 energy 0.160 / 0.113 / 0.100, K 0.254 / 0.160 / 0.118 (N = 24 / 36 / 48); with 12 x 24 bins held fixed both
 are limited by the angular grid at this time (orders 0.4-1.1). Angular sweep at N = 24: nmu_half 6 / 12 / 24
 gives K energy error 46 / 12 / 12 %, energy-state J error 8.7 / 1.4 / 1.2 %.
