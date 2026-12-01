@@ -14,6 +14,7 @@ constexpr int kRegions = 4;
 // puncture excision ellipsoids are excluded. No origin or axis motion is implied.
 struct BudgetGeometry {
   Real inner = 0, outer = 0, radius[2] = {}, center[2][3] = {}, excision_H[2][3][3] = {};
+  Real frame_omega = 0;
   int holes = 0, subcells = 2;
   KOKKOS_INLINE_FUNCTION int Region(Real x, Real y, Real z) const {
     Real pos[3] = {x, y, z};

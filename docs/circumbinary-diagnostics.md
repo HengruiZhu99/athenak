@@ -167,8 +167,14 @@ Excision boundaries are modeled using the exact coordinate puncture Kerr-radius 
 geometry, not the optional modeled Kerr horizons. Frozen zoom support is unavailable.
 Fractional Cartesian cells use `budget_subcells` equal subdivisions per direction
 (default 2, allowed 1..8); the same classifier supplies region fractions and Cartesian
-first moments for storage and every mutation measurement. Torque uses those moments
-and the same full Valencia helper as spatial torque output.
+first moments for storage and every mutation measurement. Regional torque evaluates
+the lever arm and the affine grid shift at the same cut-cell centroid. This cancels
+the pure rotation contribution to the axial torque. The history header records
+`budget_torque_grid_shift=cut_centroid`. Older regional outputs used the grid shift
+at the cell center. When resuming such a checkpoint with nonzero frame frequency and
+more than one subcell per direction, the restored interval's torque integral and
+residual are unavailable. The instantaneous torque is recomputed on loading and the
+next completed step supplies the first corrected interval.
 
 Jz = sum (first_moment_x u[IM2] - first_moment_y u[IM1]) dV_coordinate,
 without a second sqrt(gamma). Complete budget boundary inflows are

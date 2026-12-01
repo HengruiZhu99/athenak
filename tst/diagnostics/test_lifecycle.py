@@ -369,6 +369,25 @@ class Lifecycle(unittest.TestCase):
             for field in ("M0", "Jz_f", "Jz_em"):
                 self.assertTrue(np.isnan(h[prefix+field+"_boundary_in"][rejected]).all())
 
+    def test_regional_torque_in_rotated_schwarzschild(self):
+        # Spherical Michel inflow with a vertical field has radial momentum.
+        # Schwarzschild's axial Killing symmetry gives zero axial metric torque
+        # in every region, including cells cut by the three radial surfaces.
+        fixture = INPUT.with_name("budget_smoke.athinput")
+        with tempfile.TemporaryDirectory() as temp:
+            for omega in (0, 0.0625, -0.0625):
+                data = self.run_case(Path(temp)/str(omega), "time/nlim=1", "time/tlim=0.0001",
+                                     "time/integrator=rk1", "problem/budget_subcells=4",
+                                     "problem/b_inf=0.012", f"problem/frame_omega={omega}",
+                                     input_file=fixture)
+                dt = data["time"][-1] - data["time"][0]
+                for region in ("near1", "cavity", "annulus"):
+                    prefix = f"budget_{region}_"
+                    self.assertGreater(data[prefix+"partial_coordinate_volume"][0], 0)
+                    np.testing.assert_allclose([data[prefix+"tau_z"][0],
+                                                data[prefix+"integral_torque"][-1]/dt],
+                                               0, atol=2e-12, err_msg=f"{region}, Omega={omega}")
+
     def test_regional_restart(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp);inp=INPUT.with_name('budget_smoke.athinput')
@@ -381,6 +400,26 @@ class Lifecycle(unittest.TestCase):
                     np.testing.assert_allclose(resumed[key][-1],full[key][-1],atol=2e-12,rtol=2e-10)
             self.assertTrue(np.isnan(full['budget_near1_residual_dJ'][-1]))
             self.assertTrue(np.isfinite(full['budget_annulus_residual_dJ'][-1]))
+
+            # Downgrade only the provenance of the last regional torque interval.
+            raw = rst.read_bytes()
+            end = raw.index(b"<par_end>\n") + len(b"<par_end>\n")
+            header, count = re.subn(rb"(?m)^budget_centroid_torque_cycle\s*=[^\n]*\n", b"", raw[:end])
+            self.assertEqual(count, 1)
+            legacy = root/"legacy-torque.rst"
+            legacy.write_bytes(header + raw[end:])
+            current = self.run_case(root/"current-zero-step", "time/nlim=2", restart=rst)
+            adopted = self.run_case(root/"legacy-zero-step", "time/nlim=2", restart=legacy)
+            for key, expected in current.items():
+                if key.startswith("budget_") and key.endswith(("_integral_torque", "_residual_dJ")):
+                    self.assertTrue(np.isnan(adopted[key][0]), key)
+                elif key.startswith("budget_") and key.endswith("_interval_valid"):
+                    self.assertEqual(adopted[key][0], 0, key)
+                else:
+                    np.testing.assert_allclose(adopted[key][0], expected[0], equal_nan=True, err_msg=key)
+            evolved = self.run_case(root/"legacy-evolved", "time/nlim=5", restart=legacy)
+            for key, expected in resumed.items():
+                np.testing.assert_allclose(evolved[key], expected, equal_nan=True, err_msg=key)
 
     def test_schema_change_and_old_epoch(self):
         with tempfile.TemporaryDirectory() as temp:

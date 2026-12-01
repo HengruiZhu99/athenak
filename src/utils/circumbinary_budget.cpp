@@ -80,8 +80,12 @@ circumbinary::RegionMoments ReduceBinaryRegions(MeshBlockPack* pack,
             sum.volume[r] += f[r] * dv;
             if (with_torque) {
               Real idx[3] = {1 / s.dx1, 1 / s.dx2, 1 / s.dx3}, tau[3];
+              const Real cx = mx[r] / f[r], cy = my[r] / f[r], cz = mz[r] / f[r];
+              // Evaluate the affine grid shift at the same centroid as r x G.
+              const Real shift_offset[3] = {-geo.frame_omega * (cy - y),
+                                             geo.frame_omega * (cx - x), 0};
               ValenciaTorqueCell(adm, prim, bcc, ind.ng, 3, gamma, idx, m, k, j, i,
-                                 mx[r] / f[r], my[r] / f[r], mz[r] / f[r], tau);
+                                 cx, cy, cz, tau, nullptr, shift_offset);
               if (Kokkos::isfinite(tau[2])) {
                 sum.torque[r] += tau[2] * f[r] * dv;
               } else {

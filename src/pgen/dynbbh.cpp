@@ -766,6 +766,7 @@ void InitializeBinaryBudget(BinaryBudgetState& b, ParameterInput* pin, Mesh* pm,
   b.start = b.committed_time = pm->time;
   b.committed_cycle = pm->ncycle;
   b.geometry.holes = bbh.single_black_hole ? 1 : 2;
+  b.geometry.frame_omega = bbh.frame_omega;
   b.geometry.inner = pin->GetOrAddReal("problem", "budget_r_inner", 20.0);
   b.geometry.outer = pin->GetOrAddReal("problem", "budget_r_outer", 400.0);
   b.geometry.subcells = pin->GetOrAddInteger("problem", "budget_subcells", 2);
@@ -1172,6 +1173,7 @@ void BinaryBudgetHistory(HistoryData* data, Mesh* pm) {
   meta << " budget=stationary_total_fluid_plus_EM continuum_residual_not_discrete_closure"
        << " budget_inner=" << b.geometry.inner << " budget_outer=" << b.geometry.outer
        << " budget_subcells=" << b.geometry.subcells << " budget_epoch=" << b.start
+       << " budget_torque_grid_shift=cut_centroid"
        << " partition=near1,near2,cavity,annulus exclusions=actual_puncture_Kerr_radius"
        << " region_motion=stationary shared_volumes=disjoint "
           "source_cumulative=quantified_partial"
@@ -1374,14 +1376,19 @@ void InitializeBinaryDiagnostics(ProblemGenerator* pgen, ParameterInput* pin, Me
     if (b.committed_cycle != pm->ncycle || b.committed_time != pm->time) {
       Kokkos::abort("Invalid budget committed restart state");
     }
+    // Older intervals used a cell-centered grid shift with a cut-cell lever.
+    const bool torque_compatible = b.dt == 0 || b.geometry.frame_omega == 0 ||
+        b.geometry.subcells == 1 ||
+        (pin->DoesParameterExist("cbd_diagnostics", "budget_centroid_torque_cycle") &&
+         pin->GetInteger("cbd_diagnostics", "budget_centroid_torque_cycle") == b.committed_cycle);
     for (int r = 0; r < 4; ++r) {
       auto values = LoadDiagnosticScalars(pin, "region" + std::to_string(r));
       b.events[r] = values[0];
       b.deltaJ[r] = values[1];
       b.last_boundary[r] = values[2];
-      b.last_torque[r] = values[3];
-      b.residual[r] = values[4];
-      b.valid[r] = values[5] == 1.0;
+      b.last_torque[r] = torque_compatible ? values[3] : NAN;
+      b.residual[r] = torque_compatible ? values[4] : NAN;
+      b.valid[r] = torque_compatible && values[5] == 1.0;
       for (int c = 0; c < 7; ++c) {
         b.cumulative[c][r] = values[6 + c];
         b.last[c][r] = values[13 + c];
@@ -1659,6 +1666,7 @@ void ExportBinaryDiagnostics(Mesh* pm, ParameterInput* pin) {
   }
   if (state->budget.enabled) {
     const auto& b = state->budget;
+    pin->SetInteger("cbd_diagnostics", "budget_centroid_torque_cycle", b.committed_cycle);
     pin->SetReal("cbd_diagnostics", "budget_start", b.start);
     pin->SetReal("cbd_diagnostics", "budget_time", b.committed_time);
     pin->SetInteger("cbd_diagnostics", "budget_cycle", b.committed_cycle);
