@@ -1,0 +1,29 @@
+#!/bin/bash -l
+#PBS -A MHDTidal
+#PBS -l select=8
+#PBS -l walltime=00:45:00
+#PBS -l filesystems=home:flare
+#PBS -j oe
+# Validation of the packet-checksum diagnostic (athena-6b4d5deec = 69ecd2c3b + checksum):
+# replay of N24-ang7 from the cycle-9768 checkpoint through the window of the t=28.75 M0 event,
+# with ATHENA_MULTIRATE_CHECKSUM=1. Expected: history rows bitwise equal to the clean replay
+# (replay-n24-ang7-20261201/B) and MULTIRATE_CHECKSUM lines with mismatches=0 unless a packet is corrupted.
+set -u
+ulimit -c 0
+cd "$PBS_O_WORKDIR"
+module load oneapi/release/2025.3.1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export ZE_FLAT_DEVICE_HIERARCHY=COMPOSITE ZE_ENABLE_PCI_ID_DEVICE_ORDER=1
+export ONEAPI_DEVICE_SELECTOR=level_zero:gpu MPIR_CVAR_ENABLE_GPU=1
+source ../../multirate-gpu-20261117-XRpdp0/mpi-gpu-cache.sh
+mkdir -p ../cache/{sycl,neo}
+export NEO_CACHE_DIR="$(realpath ../cache/neo)" SYCL_CACHE_DIR="$(realpath ../cache/sycl)"
+unset ZE_AFFINITY_MASK KOKKOS_TOOLS_LIBS KOKKOS_PROFILE_LIBRARY
+export ATHENA_MULTIRATE_CHECKSUM=1
+E=/lus/flare/projects/CompactBinaryMerger/hzhu/evolve-all-components-20261127
+H=$(sort -u "$PBS_NODEFILE" | paste -sd,)
+mpiexec --hosts "$H" -n 96 -ppn 12 \
+  --cpu-bind=list:1-8:9-16:17-24:25-32:33-40:41-48:53-60:61-68:69-76:77-84:85-92:93-100 \
+  /opt/aurora/26.26.0/support/tools/mpi_wrapper_utils/gpu_tile_compact.sh $PWD/athena-6b4d5deec \
+  -r $E/binary/N24-ang7/seg-008/rst/headon.00051.rst -d $PWD/replayB-checksum -t 00:33:00 > replayB-checksum/run.log 2>&1
+echo $? > replayB-checksum/exit.txt

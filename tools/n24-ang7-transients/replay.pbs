@@ -1,0 +1,35 @@
+#!/bin/bash -l
+#PBS -A MHDTidal
+#PBS -l select=16
+#PBS -l walltime=01:00:00
+#PBS -l filesystems=home:flare
+#PBS -j oe
+# Replay of N24-ang7 from the checkpoints before the two history spikes (t=15.0 and 28.75 M0).
+# A: from cycle 4440 (t=12.5 M0) through the spike at cycle 5328; B: from cycle 9768 (t=27.5 M0) through 10212.
+# Same executable and checkpoints as the production run; nothing in binary/N24-ang7 is written.
+set -u
+ulimit -c 0
+cd "$PBS_O_WORKDIR"
+module load oneapi/release/2025.3.1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export ZE_FLAT_DEVICE_HIERARCHY=COMPOSITE ZE_ENABLE_PCI_ID_DEVICE_ORDER=1
+export ONEAPI_DEVICE_SELECTOR=level_zero:gpu MPIR_CVAR_ENABLE_GPU=1
+source ../../multirate-gpu-20261117-XRpdp0/mpi-gpu-cache.sh
+mkdir -p ../cache/{sycl,neo}
+export NEO_CACHE_DIR="$(realpath ../cache/neo)" SYCL_CACHE_DIR="$(realpath ../cache/sycl)"
+unset ZE_AFFINITY_MASK KOKKOS_TOOLS_LIBS KOKKOS_PROFILE_LIBRARY
+E=/lus/flare/projects/CompactBinaryMerger/hzhu/evolve-all-components-20261127
+EXE=$E/athena-69ecd2c3b
+mapfile -t H < <(sort -u "$PBS_NODEFILE")
+hosts() { local IFS=,; echo "${H[*]:$1:8}"; }
+run() { # dir hostoffset rst walltime
+  mpiexec --hosts "$(hosts $2)" -n 96 -ppn 12 \
+    --cpu-bind=list:1-8:9-16:17-24:25-32:33-40:41-48:53-60:61-68:69-76:77-84:85-92:93-100 \
+    /opt/aurora/26.26.0/support/tools/mpi_wrapper_utils/gpu_tile_compact.sh $EXE \
+    -r "$3" -d "$PWD/$1" -t "$4" > "$1/run.log" 2>&1
+  echo $? > "$1/exit.txt"
+}
+run A 0 $E/binary/N24-ang7/seg-003/rst/headon.00022.rst 00:53:00 &
+sleep 5
+run B 8 $E/binary/N24-ang7/seg-008/rst/headon.00051.rst 00:40:00 &
+wait
