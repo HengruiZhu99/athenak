@@ -114,7 +114,8 @@ void Boltzmann::FormEnergyState() {
   const Real two_pi_domega = 2 * M_PI * dmu * dpsi;
   Kokkos::parallel_reduce(
       "angular momentum energy",
-      Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>>(
+      Kokkos::MDRangePolicy<DevExeSpace,
+                            Kokkos::Rank<4, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>(
           {0, 0, b.js - 1, b.is - 1}, {last + 1, nang, b.je + 2, b.ie + 2}),
       KOKKOS_LAMBDA(int m, int n, int j, int i, am::LimiterTally& tally) {
         const bool axis = flags(m, BoundaryFace::inner_x1) == BoundaryFlag::axis;
