@@ -182,7 +182,8 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
     weighted_scratch = DvceArray5D<Real>("boltzmann_weighted_energy", cap, nang, 1, nj, ni);
     smooth_weight = DvceArray5D<Real>("boltzmann_smooth_weight", cap, nmu, 1, nj, ni);
     // Weighted inversions: by global radial index (cell centre at (index + 1/2) h on
-    // every level) and offset of the cell in its stencil, and by band position.
+    // every level) and offset of the cell in its stencil, and by band position. Stencils
+    // may start up to two cells across the axis (signed positions, the axis ghosts).
     auto* mesh = pp->pmesh;
     const int levels = std::max(0, mesh->max_level - mesh->root_level);
     const int indices = (mesh->mesh_indcs.nx1 << levels) + 1;
@@ -190,7 +191,7 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
     auto radial = Kokkos::create_mirror_view(radial_inverse);
     Kokkos::deep_copy(radial, 0.);
     for (int index = 0; index < indices; ++index)
-      for (int o = 0; o < 5 && o <= index; ++o) {
+      for (int o = 0; o < 5 && o <= index + 2; ++o) {
         Real c[5];
         if (!am::WeightedInverse(index, index - o, c))
           throw std::runtime_error("singular radial weighted inversion");

@@ -192,7 +192,10 @@ void Boltzmann::FormEnergyState() {
         const auto& size = sizes(m);
         const int global = static_cast<int>(size.x1min / size.dx1 + 0.5) + i - b.is;
         const int rho_hi = BOLTZMANN_OUTFLOW(m, outer_x1) ? b.ie : b.ie + 3;
-        const int first = am::RadialStencilStart(i, global, axis ? b.is : b.is - 3, rho_hi);
+        // On axis blocks the stencil of the cells next to the axis is centred across it on
+        // the step-1 quotients of the axis ghost columns (signed positions).
+        const int first = am::RadialStencilStart(i, global, axis ? b.is - 2 : b.is - 3, rho_hi,
+                                                 axis);
         const int offset = i - first;
         if (global < 0 || global >= indices || offset < 0 || offset > 4)
           Kokkos::abort("angular-momentum converter: radial stencil outside its table");
@@ -208,10 +211,8 @@ void Boltzmann::FormEnergyState() {
                           0, j, ii);
         };
         Real high, bounded;
-        // Radial bound in the axis cell (stencil starting at the axis; kAxisBoundCells).
-        const int axis_cell = axis && global - offset == 0 ? global : -1;
         const Real v = am::RecoverEnergy(quotient, cr, first, cb, kh, hemisphere, size.dx1, dxi,
-                                         high, bounded, axis_cell);
+                                         high, bounded);
         energy(m, n, 0, j, i) = v;
         if (v != high && i >= b.is && i <= b.ie && j >= b.js && j <= b.je) {
           // Photon energy as RingHistory integrates it: 2 pi dOmega dx1 dx2 sum_n v (v, like

@@ -15,7 +15,9 @@
 // (one-sided step-1 differences, clamped radial stencils with offsets 3 and 4), as at
 // outflow mesh boundaries; "retrograde" and "both" lay the same hemisphere out on
 // mu_min = -1 grids (mirror-symmetric data), which must reproduce the prograde energy.
-// A last check runs the bounded latitude limiter on an under-resolved beam.
+// A last check runs the bounded latitude limiter on an under-resolved beam, and the
+// axis reconstruction (centred across the axis on the ghost quotients, against the
+// previous one-sided one) on rings near the axis.
 //
 // Build (host only, no Kokkos):
 //   c++ -O2 -std=c++17 -I tst/unit/boltzmann/shim -I src \
@@ -47,8 +49,12 @@ struct Case {
                      // axis_ring (uniform map, ring of radial half-width `width` at
                      // rho = `centre`, near the axis)
   double rotate;     // net rotation term rho mu |rho| (kink in the axis continuation)
+  // Part odd under the axis mirror psi -> pi - psi (a net radial momentum), even in signed
+  // rho: asym rho^2 h. The test has one sector; its axis ghosts hold the mirrored
+  // sector, i.e. the same field with -asym, which K's |E| produces at rho < 0.
   double centre = 0.5;
   double width = 0.05;
+  double asym = 0;
 
   double Pole(double rho, double z) const {
     return kind == "map_x" ? 0.25 + 0.15 * std::sin(2 * z) + 0.1 * rho * rho : 0.25;
@@ -84,7 +90,9 @@ struct Case {
     const double g = (1.2 + 0.5 * std::sin(1.3 * z + 0.4)) *
                      (1 + 0.6 * mu + 0.4 * mu * mu - 0.3 * mu * mu * mu) *
                      std::exp(-0.7 * rho * rho) * (1 + 0.3 * rho * rho * mu);
-    return rho * g * (1 + rotate * mu * std::fabs(rho));
+    const double odd = asym * rho * rho * (1.1 + 0.4 * std::cos(0.9 * z)) *
+                       std::exp(-0.5 * rho * rho) * (1 + 0.3 * mu);
+    return rho * g * (1 + rotate * mu * std::fabs(rho)) + odd;
   }
   double E(double rho, double z, double xi) const {
     return Emu(rho, z, M(rho, z, xi)) * Mp(rho, z, xi);
@@ -113,8 +121,11 @@ struct Layout {
 
 // n cells of width h = 1 / n in rho and z (n / 2 in z), `bands` bands of width 1 / bands
 // per hemisphere (default n). energy receives v (rho, z, band) when given.
+// Radial inversion next to the axis: centred across it on the step-1 quotients of the
+// axis ghost columns (symmetric, production) or one-sided over cells 0-4 (the previous
+// treatment, kept as the reference).
 Errors Run(const Case& c, int n, bool outflow = false, Layout layout = {1, 0},
-           std::vector<double>* energy = nullptr, int bands = 0, bool radial_bound = true) {
+           std::vector<double>* energy = nullptr, int bands = 0, bool symmetric = true) {
   const int g = 3, nz = n / 2 > 4 ? n / 2 : 4;
   const int nb = bands > 0 ? bands : n;
   const int ni = n + 2 * g, nj = nz + 2 * g;
@@ -180,7 +191,8 @@ Errors Run(const Case& c, int n, bool outflow = false, Layout layout = {1, 0},
   std::vector<double> weighted(static_cast<size_t>(ni) * nj * nfull, 0.0);
   auto wat = [&](int i, int j, int band) { return (static_cast<size_t>(i) * nj + j) * nfull + band; };
   auto p0 = [&](int i, int j, int band) { return U(i, j, band) / What(i, j, band); };
-  for (int i = 2; i <= rho_hi; ++i)
+  // From the second axis ghost column (global -2), which the symmetric stencil reads.
+  for (int i = 1; i <= rho_hi; ++i)
     for (int j = z_first; j <= z_last; ++j)
       for (int band = 0; band < nfull; ++band) {
         const int k = band % hemi;
@@ -197,12 +209,13 @@ Errors Run(const Case& c, int n, bool outflow = false, Layout layout = {1, 0},
                                    k == hemi - 1)};
         weighted[wat(i, j, band)] = am::SmoothQuotient(U(i, j, band), What(i, j, band), dw, dp);
       }
-  // Step 2: tabulated weighted inversions, rho (interior data only, one-sided at the
-  // axis and at the outer end) then xi (one hemisphere, mu = 0 at band 0).
+  // Step 2: tabulated weighted inversions, rho (one-sided or centred across the axis, and
+  // one-sided at the outer end) then xi (one hemisphere, mu = 0 at band 0). Stencils may
+  // start up to two cells across the axis (signed positions).
   std::vector<double> radial(5 * 5 * n), band_c(5 * nb);
   for (int cell = 0; cell < n; ++cell)
     for (int o = 0; o < 5; ++o)
-      if (cell - o >= 0) am::WeightedInverse(cell, cell - o, &radial[(cell * 5 + o) * 5]);
+      if (cell - o >= -2) am::WeightedInverse(cell, cell - o, &radial[(cell * 5 + o) * 5]);
   for (int k = 0; k < nb; ++k)
     am::WeightedInverse(k, am::BandStencilStart(k, nb), &band_c[5 * k]);
   Errors e{};
@@ -214,17 +227,16 @@ Errors Run(const Case& c, int n, bool outflow = false, Layout layout = {1, 0},
       for (int band = 0; band < nfull; ++band) {
         const int global = i - g;
         // Radial data: ghosts (rho_hi + 1 = ni - 1) or the interior only (outflow).
-        const int first = am::RadialStencilStart(i, global, g, outflow ? g + n - 1 : ni - 1);
+        const int first = am::RadialStencilStart(i, global, symmetric ? g - 2 : g,
+                                                 outflow ? g + n - 1 : ni - 1, symmetric);
         const double* cr = &radial[(global * 5 + (i - first)) * 5];
         const int b = position(band);
         auto quotient = [&](int p, int ii) {
           return weighted[wat(ii, j, am::BandFromEquator(band, p, hemi, layout.mu_min))];
         };
         double high, bounded;
-        // The radial bound next to the axis applies where the stencil starts at the axis.
-        const int axis_cell = radial_bound && first == g ? global : -1;
         const double v = am::RecoverEnergy(quotient, cr, first, &band_c[5 * b], b, hemi, h, hx,
-                                           high, bounded, axis_cell);
+                                           high, bounded);
         const bool clipped = v != high;
         // The unlimited value, clipped at zero only (the previous positivity blend).
         const double plain = std::fmax(high, 0.0);
@@ -259,10 +271,20 @@ Errors Run(const Case& c, int n, bool outflow = false, Layout layout = {1, 0},
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  // Optional argument "one-sided": run the order and layout checks with the previous
+  // one-sided axis inversion (reference); default the production symmetric one.
+  const bool mode = !(argc > 1 && std::string(argv[1]) == "one-sided");
+  std::printf("axis treatment for the order checks: %s\n", mode ? "symmetric" : "one-sided");
   const int sizes[4] = {16, 32, 64, 128};
-  const Case cases[4] = {{"uniform", 0}, {"uniform", 1}, {"map", 0}, {"map_x", 0}};
-  const char* labels[4] = {"uniform", "uniform+rot", "map", "map_x"};
+  Case asym_plus{"uniform", 0}, asym_minus{"uniform", 0}, asym_map{"map_x", 1};
+  asym_plus.asym = 0.5;
+  asym_minus.asym = -0.5;
+  asym_map.asym = 0.5;
+  const Case cases[7] = {{"uniform", 0}, {"uniform", 1}, {"map", 0}, {"map_x", 0},
+                         asym_plus,      asym_minus,     asym_map};
+  const char* labels[7] = {"uniform", "uniform+rot", "map",          "map_x",
+                           "uniform+asym", "uniform-asym", "map_x+rot+asym"};
   // Minimum order over the last refinement each region must reach. The axis cell
   // carries O(h^3) (step-1 O(h^4) divided by rho ~ h); its mean energy is itself O(h),
   // so the relative error there converges at second order. With a mapped latitude the
@@ -282,8 +304,16 @@ int main() {
                              {"data ends", &Errors::ends, 2.7},
                              {"L1", &Errors::l1, 3.6},
                              {"axis rel", &Errors::axis_rel, 1.8}};
+  // A net rotation (Case::rotate) continues across the axis as rho |rho| within a band (the
+  // band label is the physical p_phi, the convention of the axis ghosts), a kink that the
+  // centred stencil sees: the axis cell and cell 1 drop to second order (first relative),
+  // L1 to third. The one-sided stencil never crosses the axis and keeps the orders above.
+  const Region rotating[4] = {{"axis cell", &Errors::axis, 1.8},
+                              {"cell i=1", &Errors::cell1, 1.8},
+                              {"L1", &Errors::l1, 2.9},
+                              {"axis rel", &Errors::axis_rel, 0.9}};
   bool ok = true;
-  auto orders = [&](const char* label, const Errors (&e)[4]) {
+  auto orders = [&](const char* label, const Errors (&e)[4], bool rot = false) {
     std::printf("case %s  N = 16 32 64 128\n", label);
     for (const auto& r : regions) {
       std::printf("  %-10s", r.name);
@@ -294,24 +324,28 @@ int main() {
         last = std::log2(e[k].*r.field / (e[k + 1].*r.field));
         std::printf(" %5.2f", last);
       }
-      const bool pass = last >= r.required;
+      double required = r.required;
+      if (rot && mode)
+        for (const auto& q : rotating)
+          if (q.field == r.field) required = q.required;
+      const bool pass = last >= required;
       ok = ok && pass;
       std::printf("%s\n", pass ? "" : "  FAIL");
     }
     std::printf("  limited bins %g %g %g %g\n", e[0].limited, e[1].limited, e[2].limited,
                 e[3].limited);
   };
-  for (int c = 0; c < 4; ++c) {
+  for (int c = 0; c < 7; ++c) {
     Errors e[4];
-    for (int k = 0; k < 4; ++k) e[k] = Run(cases[c], sizes[k]);
-    orders(labels[c], e);
+    for (int k = 0; k < 4; ++k) e[k] = Run(cases[c], sizes[k], false, {1, 0}, nullptr, 0, mode);
+    orders(labels[c], e, cases[c].rotate != 0);
   }
   // Outflow-ended data: one-sided step-1 differences at the outer rho column and both z
   // rows, clamped radial stencils (offsets 3 and 4).
-  for (int c : {1, 3}) {
+  for (int c : {1, 3, 6}) {
     Errors e[4];
-    for (int k = 0; k < 4; ++k) e[k] = Run(cases[c], sizes[k], true);
-    orders((std::string(labels[c]) + " outflow").c_str(), e);
+    for (int k = 0; k < 4; ++k) e[k] = Run(cases[c], sizes[k], true, {1, 0}, nullptr, 0, mode);
+    orders((std::string(labels[c]) + " outflow").c_str(), e, cases[c].rotate != 0);
   }
   // Retrograde and two-hemisphere layouts of the same (mirror-symmetric) data must give
   // the prograde energy band by band (FromEquator, BandFromEquator, stencils per
@@ -320,9 +354,9 @@ int main() {
   for (int c : {1, 3}) {
     const int n = 32;
     std::vector<double> pro, retro, both;
-    Run(cases[c], n, true, {1, 0}, &pro);
-    Run(cases[c], n, true, {1, -1}, &retro);
-    Run(cases[c], n, true, {2, -1}, &both);
+    Run(cases[c], n, true, {1, 0}, &pro, 0, mode);
+    Run(cases[c], n, true, {1, -1}, &retro, 0, mode);
+    Run(cases[c], n, true, {2, -1}, &both, 0, mode);
     double worst = 0, scale = 0;
     const size_t cells = pro.size() / n;
     for (size_t cell = 0; cell < cells; ++cell)
@@ -344,7 +378,7 @@ int main() {
   // left alone.
   for (double centre : {0.2, 0.5, 0.85})
     for (int bands : {6, 12, 24, 48}) {
-      const Errors e = Run({"beam", 0, centre}, 16, true, {1, 0}, nullptr, bands);
+      const Errors e = Run({"beam", 0, centre}, 16, true, {1, 0}, nullptr, bands, mode);
       const double bounded = e.total / e.exact_total - 1, plain = e.plain_total / e.exact_total - 1;
       const double l1 = e.l1 / e.exact_total, plain_l1 = e.plain_l1 / e.exact_total;
       // Thresholds from the 1D analysis of the same beam: within 30% at 6 bands (the
@@ -357,32 +391,47 @@ int main() {
                   "(unlimited %.4f)  limited %g%s\n",
                   centre, bands, bounded, plain, l1, plain_l1, e.limited, pass ? "" : "  FAIL");
     }
-  // Rings near the axis (RecoverEnergy, axis_cell). Under-resolved in rho, 1.6-3.2 cells
-  // off the axis (half-width 0.05 = 0.8 cells at N = 16): the one-sided radial quartic
-  // of the axis cell overshoots and the radial bound caps it. Resolved profiles peaking
-  // 0-2 cells off the axis (width in cells, as rings centred on it or 1 cell off): the
-  // bound must leave them alone. In every case the axis-cell, cell-1 and L1 errors are
-  // never above those without the bound.
-  struct Ring { double centre, width; bool cells; };
-  const Ring rings[] = {{0.1, 0.05, false}, {0.15, 0.05, false}, {0.2, 0.05, false},
-                        {0, 0.8, true},     {0, 1.41, true},     {0, 1.6, true},
-                        {1.0, 0.8, true},   {0.75, 0.8, true},   {0.5, 1.2, true}};
+  // Rings near the axis, symmetric against one-sided: under-resolved in rho 1.6-3.2 cells
+  // off the axis (half-width 0.05 = 0.8 cells at N = 16, 1.6 at N = 32), where the
+  // one-sided quartic of the axis cell extrapolates from cells 1-4 and overshoots; and
+  // profiles peaking 0-1 cells off the axis (centre and width in cells; centred on the
+  // axis they are smooth, off it the test profile has a kink at the axis). Errors: max
+  // |v - exact| over the axis cell and over cell 1 (bands 3 .. N - 4) relative to the
+  // peak, and L1. Checks: the symmetric axis-cell error stays below 0.11 of the peak in
+  // every case (one-sided: up to 0.44), the axis-cell and L1 errors are below the
+  // one-sided ones on the under-resolved rings (N = 16) and the narrow axis-centred one,
+  // and the L1 errors summed over all rings are below the one-sided sum.
+  struct Ring { double centre, width; bool cells, under; };
+  const Ring rings[] = {{0.1, 0.05, false, true}, {0.15, 0.05, false, true},
+                        {0.2, 0.05, false, true}, {0, 0.8, true, true},
+                        {0, 1.41, true, false},   {0, 1.6, true, false},
+                        {1.0, 0.8, true, false},  {0.75, 0.8, true, false},
+                        {0.5, 1.2, true, false}};
+  std::printf("axis rings: axis-cell / cell-1 error over the peak, L1; symmetric | one-sided\n");
+  double l1_sym = 0, l1_one = 0;
   for (const auto& r : rings)
     for (int n : {16, 32}) {
       const double unit = r.cells ? 1.0 / n : 1.0;
       Case c{"axis_ring", 0, r.centre * unit};
       c.width = r.width * unit;
-      const Errors on = Run(c, n, true), off = Run(c, n, true, {1, 0}, nullptr, 0, false);
-      const double tol = 1 + 1e-12;
-      const bool pass = on.axis <= off.axis * tol && on.cell1 <= off.cell1 * tol &&
-                        on.l1 <= off.l1 * tol;
+      const Errors s = Run(c, n, true), o = Run(c, n, true, {1, 0}, nullptr, 0, false);
+      l1_sym += s.l1;
+      l1_one += o.l1;
+      bool pass = s.axis <= 0.11 * s.peak;
+      // Under-resolved: the physical-width rings at N = 16 (0.8 cells across), the narrow
+      // axis-centred ring at every N.
+      const bool under = r.under && (r.cells || n == 16);
+      if (under) pass = pass && s.axis <= o.axis * (1 + 1e-12) && s.l1 <= o.l1 * (1 + 1e-12);
       ok = ok && pass;
-      std::printf("axis ring rho0 %.2f%s width %.2f%s N %3d: axis-cell error / peak %.4f "
-                  "(no radial bound %.4f)  cell 1 %.4f (%.4f)  L1 %.3e (%.3e)%s\n",
-                  r.centre, r.cells ? "h" : "", r.width, r.cells ? "h" : "", n, on.axis / on.peak,
-                  off.axis / off.peak, on.cell1 / on.peak, off.cell1 / off.peak, on.l1, off.l1,
+      std::printf("  rho0 %.2f%s w %.2f%s N %2d:  %.4f / %.4f / %.2e  |  %.4f / %.4f / %.2e%s\n",
+                  r.centre, r.cells ? "h" : "", r.width, r.cells ? "h" : "", n, s.axis / s.peak,
+                  s.cell1 / s.peak, s.l1, o.axis / o.peak, o.cell1 / o.peak, o.l1,
                   pass ? "" : "  FAIL");
     }
+  const bool sum_pass = l1_sym <= l1_one;
+  ok = ok && sum_pass;
+  std::printf("axis rings: summed L1 %.3e (one-sided %.3e)%s\n", l1_sym, l1_one,
+              sum_pass ? "" : "  FAIL");
   std::printf(ok ? "converter orders: PASS\n" : "converter orders: FAIL\n");
   return ok ? EXIT_SUCCESS : EXIT_FAILURE;
 }
