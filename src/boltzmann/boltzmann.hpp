@@ -63,6 +63,12 @@ class Boltzmann {
   // The array that holds the energy state: u, or energy_state with conserve_j.
   const DvceArray5D<Real>& Energy() const { return conserve_j ? energy_state : u; }
   void EnsureEnergyState();
+  // Form the smooth weight factor if it is stale (also while the energy is pinned).
+  void EnsureSmoothWeight();
+  // Fill weighted_scratch, on the interior and one ghost layer, with the low-order
+  // energy u / <w> that the occupancy threshold of the step bound reads in this state
+  // (FluxesFourth; see FormOccupancy in angular_momentum.cpp). Returns that array.
+  const DvceArray5D<Real>& FormOccupancy();
   // Mark the energy stale (u or its ghosts changed); with weight, also the smooth
   // weight factor (map, metric or mesh changed).
   void InvalidateEnergyState(bool weight = false);
@@ -142,9 +148,11 @@ class Boltzmann {
   bool refine_alone = true;
   void FlagRefinement() const;
   void LoadMap(ParameterInput* pin);
-  // Recover energy_state from u (angular-momentum state only). Public because it holds
-  // extended device lambdas, which nvcc rejects inside private member functions.
+  // Recover energy_state from u, and form the smooth weight factor (angular-momentum
+  // state only). Public because they hold extended device lambdas, which nvcc rejects
+  // inside private member functions.
   void FormEnergyState();
+  void FormSmoothWeight();
 
  private:
   // Four face characteristic fields and the cell redshift coefficient.
@@ -175,6 +183,8 @@ class Boltzmann {
   bool accepting_stress = false;  // GeometryAndStress called from AcceptedStress
   // Z4c::adm_epoch of the metric the smooth weight was formed with (evolving metric).
   long long metric_epoch = -1;
+  // Mark the energy and the weight stale if the evolving metric changed since.
+  void RefreshMetricEpoch();
   // Adaptive map only: xi mean of |mu| / |xi| per band (filled by BuildMap).
   DvceArray5D<Real> weight_ratio;
   DvceArray3D<Real> radial_inverse;

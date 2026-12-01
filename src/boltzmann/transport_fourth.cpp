@@ -51,12 +51,13 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
   const bool rebuild = !speed_cache_valid;
   const bool bound_step = rebuild ? (stage == 0 || fixed_metric)
                                   : (stage == 0 && timestep_floor > 0);
-  // Occupancy and peak read the energy state; the donor caps below act on the
-  // transported state. The energy only matters through the occupancy threshold, which
-  // exists only with timestep_floor > 0 (otherwise every comparison with threshold = -1
-  // holds for any v >= 0), so the angular-momentum state's energy is recovered only then.
-  if (bound_step && timestep_floor > 0) EnsureEnergyState();
-  const auto intensity = Energy();
+  // Occupancy and peak read an energy; the donor caps below act on the transported
+  // state. The energy only matters through the occupancy threshold, which exists only
+  // with timestep_floor > 0 (otherwise every comparison with threshold = -1 holds for
+  // any value >= 0). The angular-momentum state then reads the low-order energy
+  // u / <w> (FormOccupancy), not the recovered fourth-order energy.
+  const auto intensity =
+      conserve_j && bound_step && timestep_floor > 0 ? FormOccupancy() : Energy();
   const std::int64_t ni = intensity.extent_int(4), nj = intensity.extent_int(3);
   // The donor caps below keep every Euler stage positive and conservative for
   // any step. The step therefore only has to resolve the bins that carry the

@@ -8,20 +8,85 @@
 #include "z4c/z4c.hpp"
 
 namespace boltzmann {
-void Boltzmann::EnsureEnergyState() {
-  if (!conserve_j || energy_pinned) return;
+void Boltzmann::RefreshMetricEpoch() {
   // The weight depends on the metric. An evolving metric changes only through
   // Z4c::Z4cToADM, which counts its calls (adm_epoch); without Z4c every call is stale.
-  if (!fixed_metric) {
-    const auto* z4c = pack->pz4c;
-    if (z4c == nullptr || z4c->adm_epoch != metric_epoch) {
-      InvalidateEnergyState(true);
-      metric_epoch = z4c == nullptr ? -1 : z4c->adm_epoch;
-    }
+  if (fixed_metric) return;
+  const auto* z4c = pack->pz4c;
+  if (z4c == nullptr || z4c->adm_epoch != metric_epoch) {
+    InvalidateEnergyState(true);
+    metric_epoch = z4c == nullptr ? -1 : z4c->adm_epoch;
   }
+}
+
+void Boltzmann::EnsureEnergyState() {
+  if (!conserve_j || energy_pinned) return;
+  RefreshMetricEpoch();
   if (energy_fresh) return;
   FormEnergyState();
   energy_fresh = true;
+}
+
+void Boltzmann::EnsureSmoothWeight() {
+  if (!conserve_j) return;
+  RefreshMetricEpoch();
+  if (!weight_fresh) FormSmoothWeight();
+}
+
+// Low-order energy for the occupancy threshold of the step bound: u / <w> with
+// <w> = <rho> <xi_h> <w_hat>, second order where the weight is smooth and positive (inside
+// every band, off the axis face). The fourth-order energy is the wrong input there: its
+// radial inversion is one-sided at the axis and bounded only in latitude, so radiation
+// passing a few cells off the axis rings into the axis cell, whose psi rate ~ 1 / rho
+// then sets the step although no photon of that angular momentum can be there. u / <w>
+// is a ratio of non-negative cell means and does not ring. Written to weighted_scratch
+// (free outside FormEnergyState) on the interior and one ghost layer.
+const DvceArray5D<Real>& Boltzmann::FormOccupancy() {
+  EnsureSmoothWeight();
+  const auto b = pack->pmesh->mb_indcs;
+  const auto sizes = pack->pmb->mb_size.d_view;
+  const auto state = u;
+  const auto what = smooth_weight;
+  const auto out = weighted_scratch;
+  const int sectors = npsi, hemisphere = nmu_half;
+  const Real start = mu_min, dxi = dmu;
+  par_for(
+      "angular momentum occupancy", DevExeSpace(), 0, pack->nmb_thispack - 1, 0, nang - 1,
+      b.js - 1, b.je + 1, b.is - 1, b.ie + 1, KOKKOS_LAMBDA(int m, int n, int j, int i) {
+        const int band = n / sectors;
+        const int kh = angular_momentum::FromEquator(band, hemisphere, start);
+        const Real rho = fabs(sizes(m).x1min + (i - b.is + 0.5) * sizes(m).dx1);
+        const Real weight = what(m, band, 0, j, i) * rho * (kh + 0.5) * dxi;
+        out(m, n, 0, j, i) = weight > 0 ? state(m, n, 0, j, i) / weight : 0;
+      });
+  return weighted_scratch;
+}
+
+// Cell mean of the smooth weight factor per band: the point value
+// <|mu| / |xi|>_xi sqrt(g_yy) at the cell centre, converted to the (rho, z) mean.
+// It changes only with the map, the metric or the mesh (weight_fresh).
+void Boltzmann::FormSmoothWeight() {
+  const auto b = pack->pmesh->mb_indcs;
+  const auto adm = pack->padm->adm;
+  const auto what = smooth_weight;
+  const bool mapped = adaptive;
+  const auto ratio_table = weight_ratio;
+  const int ni = u.extent_int(4);
+  par_for(
+      "angular momentum smooth weight", DevExeSpace(), 0, pack->nmb_thispack - 1, 0, nmu - 1,
+      b.js - 2, b.je + 2, 0, ni - 1, KOKKOS_LAMBDA(int m, int band, int j, int i) {
+        auto point = [&](int jj, int ii) {
+          const Real ratio = mapped ? ratio_table(m, band, 0, jj, ii) : 1;
+          return ratio * sqrt(adm.g_dd(m, 2, 2, 0, jj, ii));
+        };
+        // The outermost ghost column uses the second difference one cell inward.
+        const int ic = i < 1 ? 1 : (i > ni - 2 ? ni - 2 : i);
+        const Real centre = point(j, i);
+        const Real radial2 = point(j, ic - 1) - 2 * point(j, ic) + point(j, ic + 1);
+        const Real axial2 = point(j - 1, i) - 2 * centre + point(j + 1, i);
+        what(m, band, 0, j, i) = centre + (radial2 + axial2) / 24;
+      });
+  weight_fresh = true;
 }
 
 void Boltzmann::InvalidateEnergyState(bool weight) {
@@ -39,16 +104,13 @@ void Boltzmann::FormEnergyState() {
   const auto b = pack->pmesh->mb_indcs;
   const auto sizes = pack->pmb->mb_size.d_view;
   const auto flags = pack->pmb->mb_bcs.d_view;
-  const auto adm = pack->padm->adm;
   const auto state = u;
   const auto what = smooth_weight;
   const auto weighted = weighted_scratch;
   const auto energy = energy_state;
   const auto radial = radial_inverse;
   const auto banded = band_inverse;
-  const bool mapped = adaptive;
-  const auto ratio_table = weight_ratio;
-  const int bands = nmu, sectors = npsi, hemisphere = nmu_half, last = pack->nmb_thispack - 1;
+  const int sectors = npsi, hemisphere = nmu_half, last = pack->nmb_thispack - 1;
   const int ni = u.extent_int(4), nj = u.extent_int(3);
   const int indices = radial_inverse.extent_int(0);
   const Real start = mu_min, dxi = dmu;
@@ -58,26 +120,7 @@ void Boltzmann::FormEnergyState() {
   // first ghost layer read.
 #define BOLTZMANN_OUTFLOW(m, face) (flags(m, BoundaryFace::face) == BoundaryFlag::outflow)
 
-  // Cell mean of the smooth weight factor per band: the point value
-  // <|mu| / |xi|>_xi sqrt(g_yy) at the cell centre, converted to the (rho, z) mean.
-  // It changes only with the map, the metric or the mesh (weight_fresh).
-  if (!weight_fresh) {
-    par_for(
-        "angular momentum smooth weight", DevExeSpace(), 0, last, 0, bands - 1, b.js - 2,
-        b.je + 2, 0, ni - 1, KOKKOS_LAMBDA(int m, int band, int j, int i) {
-          auto point = [&](int jj, int ii) {
-            const Real ratio = mapped ? ratio_table(m, band, 0, jj, ii) : 1;
-            return ratio * sqrt(adm.g_dd(m, 2, 2, 0, jj, ii));
-          };
-          // The outermost ghost column uses the second difference one cell inward.
-          const int ic = i < 1 ? 1 : (i > ni - 2 ? ni - 2 : i);
-          const Real centre = point(j, i);
-          const Real radial2 = point(j, ic - 1) - 2 * point(j, ic) + point(j, ic + 1);
-          const Real axial2 = point(j - 1, i) - 2 * centre + point(j + 1, i);
-          what(m, band, 0, j, i) = centre + (radial2 + axial2) / 24;
-        });
-    weight_fresh = true;
-  }
+  if (!weight_fresh) FormSmoothWeight();
 
   // Step 1: P = <rho xi_h e>, the fourth-order quotient by the smooth factor.
   par_for(

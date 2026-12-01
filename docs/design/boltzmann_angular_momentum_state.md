@@ -101,7 +101,7 @@ occupancy sentinel and every `fmax(0, u)` keep their present meaning on the stat
 ### 2.2 Energy for the moments, the map and the step bound (K -> E converter), revised
 
 Every consumer that interprets the state as energy (cell moments and coupling, history photon_E, the
-AdaptMap deposit, the step-bound occupancy and peak, the torus audit) reads an energy array v_n, the
+AdaptMap deposit, the torus audit) reads an energy array v_n, the
 phase-cell mean of e (the present energy state, same normalisation and the same EVEN convention across
 the axis), recovered from u on interior cells plus one ghost layer. The recovery is lazy
 (`EnsureEnergyState`): it runs only when a consumer reads v and u, its ghosts, the map or the metric changed
@@ -118,11 +118,19 @@ restart see the same v for the same state.
   stage it computes), at stage 0 (Synchronize, the problem generator) and for the accepted stress. Without
   back-reaction the moments of the run-task stages feed nothing (outputs, history and refinement read the
   accepted ones), so they are formed from the last recovered v, i.e. from the previous accepted state, on a
-  prescribed or an evolving metric. FluxesFourth recovers v only when it computes the step bound with an
-  occupancy threshold (bound_step and timestep_floor > 0). Its other reads of v (the occupancy comparisons of
-  the bound, the multilevel coarse donors, step_diagnostic) compare v with threshold = -1 whenever that
-  recovery did not run (timestep_floor = 0, or not a bound step); v > -1 holds for any v >= 0, so a stale v
-  cannot change them. AcceptedStress recovers v before AdaptMap, and RingHistory before it integrates
+  prescribed or an evolving metric. FluxesFourth never recovers v. When it computes the step bound with an
+  occupancy threshold (bound_step and timestep_floor > 0) it reads the low-order energy u / <w> instead
+  (`FormOccupancy`, written to the step-1 scratch on the interior and one ghost layer), with
+  <w> = <rho> <xi_h> <w_hat>; it needs only a fresh smooth weight (`EnsureSmoothWeight`, which also runs while
+  the energy is pinned). Otherwise its reads of v (the occupancy comparisons of the bound, the multilevel
+  coarse donors, step_diagnostic) compare v with threshold = -1, which v > -1 satisfies for any v >= 0, so a
+  stale v cannot change them. Why not v: the radial inversion is one-sided at the axis and bounded only in
+  latitude, so radiation passing a few cells off the axis rings into the axis cell. With timestep_floor =
+  1e-6 that ringing marked the axis cell's near-pole bins occupied, and their psi rate ~ 1 / rho set the
+  step: on the Delta psi = 10 deg, J/M^2 = 1 member (StellarAI, 24 x 48 adaptive bins, t = 40) the K run
+  took 7550 steps against 3700 for the energy run at the same cost per step, the occupied limiter sitting
+  in the axis cell from t = 10 on while the energy run's stayed 2-5 cells off the axis. A photon there
+  would need J/E ~ rho, far below the ring's. AcceptedStress recovers v before AdaptMap, and RingHistory before it integrates
   photon_E (both normally find it fresh).
 * Count per SSPRK(10,4) step (kernel call counts, N = 48, 12 x 24 bins, 8 steps, see section 3): one
   recovery (AcceptedStress) without back-reaction, on a prescribed or an evolving metric and with either
