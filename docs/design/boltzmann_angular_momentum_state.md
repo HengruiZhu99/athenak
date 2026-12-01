@@ -424,8 +424,10 @@ timestep_floor 1e-6):
 | K, v (first version) | +2.7e-14 | 0.849 | 7556 | 1112 s |
 | K, intensity (u / <w>) | +2.0e-14 | 0.849 | 5678 | 813 s |
 | K, content | +8.7e-15 | 0.849 | 2562 | 368 s |
+| K, content, with the step-1 clip (5da918688) | +8.7e-15 | 0.849 | 2571 | 370 s |
 
 The cost per cycle is the same (0.14-0.15 s); the step count is the whole difference. occupancy = content
 changes nothing but the step (photon_E, J and the constraints agree with the intensity runs to 3 digits).
 Constraint norms at t = 40 (torus.z4c.user.hst): C-norm2 8.36 (K) against 7.68 (energy), H-norm2 2.17
-against 2.34.
+against 2.34. The step-1 clip changes the GPU run only in the fourth digit (photon_E 0.8491, C-norm2 8.357);
+its limiters stay below 0.3 % of photon_E (clamp max 0.28 %, bound clip max 0.08 %, corrected tally).
