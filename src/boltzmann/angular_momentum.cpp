@@ -208,8 +208,10 @@ void Boltzmann::FormEnergyState() {
                           0, j, ii);
         };
         Real high, bounded;
+        // Radial bound next to the axis, where the stencil starts at the axis cell.
+        const int axis_cell = axis && global - offset == 0 ? global : -1;
         const Real v = am::RecoverEnergy(quotient, cr, first, cb, kh, hemisphere, size.dx1, dxi,
-                                         high, bounded);
+                                         high, bounded, axis_cell);
         energy(m, n, 0, j, i) = v;
         if (v != high && i >= b.is && i <= b.ie && j >= b.js && j <= b.je) {
           // Photon energy as RingHistory integrates it: 2 pi dOmega dx1 dx2 sum_n v (v, like

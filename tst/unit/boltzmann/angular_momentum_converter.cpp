@@ -43,7 +43,9 @@ constexpr double g4w[4] = {0.3478548451374539, 0.6521451548625461, 0.65214515486
 
 struct Case {
   std::string kind;  // uniform, map (fixed pole cap), map_x (position-dependent map),
-                     // beam (uniform map, narrow compact beam in mu around `centre`)
+                     // beam (uniform map, narrow compact beam in mu around `centre`),
+                     // axis_ring (uniform map, ring of radial half-width 0.05 at
+                     // rho = `centre`, a few cells off the axis)
   double rotate;     // net rotation term rho mu |rho| (kink in the axis continuation)
   double centre = 0.5;
 
@@ -52,12 +54,12 @@ struct Case {
   }
   // mu = M(xi) and dM/dxi; the base latitude map of momentum_map.hpp.
   double M(double rho, double z, double xi) const {
-    if (kind == "uniform" || kind == "beam") return xi;
+    if (kind == "uniform" || kind == "beam" || kind == "axis_ring") return xi;
     const double p = Pole(rho, z), x = 1 - xi;
     return 1 - x * x * std::sqrt((1 + p * p) / (x * x + p * p));
   }
   double Mp(double rho, double z, double xi) const {
-    if (kind == "uniform" || kind == "beam") return 1;
+    if (kind == "uniform" || kind == "beam" || kind == "axis_ring") return 1;
     const double p = Pole(rho, z), x = 1 - xi, k = 1 + p * p, r2 = x * x + p * p;
     return std::sqrt(k / r2) * x * (r2 + p * p) / r2;
   }
@@ -72,6 +74,11 @@ struct Case {
       const double x = (mu - centre) / 0.1, profile = std::fabs(x) < 1 ? 1 - x * x : 0;
       return rho * std::exp(-0.7 * rho * rho) * (1.2 + 0.5 * std::sin(1.3 * z + 0.4)) *
              std::pow(profile, 6);
+    }
+    if (kind == "axis_ring") {
+      const double x = (std::fabs(rho) - centre) / 0.05;
+      return rho * std::exp(-x * x) * (1.2 + 0.5 * std::sin(1.3 * z + 0.4)) *
+             (1 + 0.6 * mu + 0.4 * mu * mu);
     }
     const double g = (1.2 + 0.5 * std::sin(1.3 * z + 0.4)) *
                      (1 + 0.6 * mu + 0.4 * mu * mu - 0.3 * mu * mu * mu) *
@@ -91,7 +98,7 @@ struct Case {
 };
 
 struct Errors {
-  double deep, axis, axis_rel, cell1, mu0, pole, corner, l1, ends, limited;
+  double deep, axis, axis_rel, cell1, mu0, pole, corner, l1, ends, limited, peak;
   double total, exact_total;     // sums of v and of the exact energy
   double plain_total, plain_l1;  // the same for max(high, 0)
 };
@@ -106,7 +113,7 @@ struct Layout {
 // n cells of width h = 1 / n in rho and z (n / 2 in z), `bands` bands of width 1 / bands
 // per hemisphere (default n). energy receives v (rho, z, band) when given.
 Errors Run(const Case& c, int n, bool outflow = false, Layout layout = {1, 0},
-           std::vector<double>* energy = nullptr, int bands = 0) {
+           std::vector<double>* energy = nullptr, int bands = 0, bool radial_bound = true) {
   const int g = 3, nz = n / 2 > 4 ? n / 2 : 4;
   const int nb = bands > 0 ? bands : n;
   const int ni = n + 2 * g, nj = nz + 2 * g;
@@ -213,8 +220,10 @@ Errors Run(const Case& c, int n, bool outflow = false, Layout layout = {1, 0},
           return weighted[wat(ii, j, am::BandFromEquator(band, p, hemi, layout.mu_min))];
         };
         double high, bounded;
+        // The radial bound next to the axis applies where the stencil starts at the axis.
+        const int axis_cell = radial_bound && first == g ? global : -1;
         const double v = am::RecoverEnergy(quotient, cr, first, &band_c[5 * b], b, hemi, h, hx,
-                                           high, bounded);
+                                           high, bounded, axis_cell);
         const bool clipped = v != high;
         // The unlimited value, clipped at zero only (the previous positivity blend).
         const double plain = std::fmax(high, 0.0);
@@ -227,6 +236,7 @@ Errors Run(const Case& c, int n, bool outflow = false, Layout layout = {1, 0},
         e.l1 += err * h * h * hx / layout.hemispheres;
         e.total += v * h * h * hx;
         e.exact_total += exact[at(i, j, b)] * h * h * hx;
+        e.peak = std::fmax(e.peak, std::fabs(exact[at(i, j, b)]));
         if (ri >= n / 4 && ri < 3 * n / 4 && b >= nb / 4 && b < 3 * nb / 4)
           e.deep = std::fmax(e.deep, err);
         if (ri == 0 && b >= 3 && b < nb - 3) {
@@ -345,6 +355,23 @@ int main() {
       std::printf("beam mu0 %.2f bands %2d: energy %+.4f (unlimited %+.4f)  L1 %.4f "
                   "(unlimited %.4f)  limited %g%s\n",
                   centre, bands, bounded, plain, l1, plain_l1, e.limited, pass ? "" : "  FAIL");
+    }
+  // Ring a few cells off the axis, under-resolved in rho (half-width 0.05 = 0.8 cells at
+  // N = 16): the one-sided radial quartic of the axis cells overshoots; the radial bound
+  // (RecoverEnergy, axis_cell) caps it without raising the L1 error.
+  for (double centre : {0.1, 0.15, 0.2})
+    for (int n : {16, 32}) {
+      const Errors on = Run({"axis_ring", 0, centre}, n, true), off =
+          Run({"axis_ring", 0, centre}, n, true, {1, 0}, nullptr, 0, false);
+      // Never worse than without the bound; at N = 32 (1.6 cells across the ring) the
+      // axis cell within 5 % of the peak.
+      const bool pass = on.axis <= off.axis * (1 + 1e-12) && on.l1 <= 1.05 * off.l1 &&
+                        (n < 32 || on.axis <= 0.05 * on.peak);
+      ok = ok && pass;
+      std::printf("axis ring rho0 %.2f N %3d: axis-cell error / peak %.4f (no radial bound %.4f)  "
+                  "L1 %.3e (%.3e)  limited %g (%g)%s\n",
+                  centre, n, on.axis / on.peak, off.axis / off.peak, on.l1, off.l1, on.limited,
+                  off.limited, pass ? "" : "  FAIL");
     }
   std::printf(ok ? "converter orders: PASS\n" : "converter orders: FAIL\n");
   return ok ? EXIT_SUCCESS : EXIT_FAILURE;

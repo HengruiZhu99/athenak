@@ -15,7 +15,8 @@
 //   step 2  v  = exact weighted inversions of P for the weight t = rho along the radial
 //                index and t = xi_h along the bands, each a quartic fitted to five cell
 //                means of t q (WeightedInverse), then bounded in latitude by the low-order
-//                energies of the band and its neighbours (BoundedEnergy).
+//                energies of the band and its neighbours (BoundedEnergy), and in the two
+//                cells next to the axis also radially (RecoverEnergy, axis_cell).
 //
 // The functions here are the pointwise pieces of that conversion; they hold no Kokkos
 // views so the host unit test (tst/unit/boltzmann/angular_momentum_converter.cpp) runs
@@ -201,15 +202,44 @@ KOKKOS_INLINE_FUNCTION Real BoundedEnergy(Real high, const Real low[5], int kh, 
   return fmax(bounded, 0.);
 }
 
+// Radial cells next to the axis whose energy is also bounded radially (RecoverEnergy).
+constexpr int kAxisBoundCells = 2;
+
+// Low-order radial inversion of axis-counted cell t (rho in [t, t + 1] cell widths) from
+// P_t = <rho q>_t, in units of dx1 (divide by dx1 for <q>_t). Cell t >= 1:
+// P_t <rho>_t / <rho^2>_t, exact for q proportional to rho, which is how the energy state
+// (it carries rho sqrt(gamma)) vanishes at the axis, second order otherwise. The axis cell
+// t = 0 also allows a rho^2 part (a net rotation, Case::rotate in the unit test): the fit
+// q = a rho + c rho^2 through P_0 and P_1 gives <q>_0 = (79 P_0 - P_1) / 48, the radial
+// counterpart of LowOrderBand at mu = 0.
+KOKKOS_INLINE_FUNCTION Real AxisLowOrder(int t, Real p_t, Real p_1) {
+  if (t == 0) return (79 * p_t - p_1) / 48;
+  const Real a = t, b = t + 1;
+  return p_t * 1.5 * (b * b - a * a) / (b * b * b - a * a * a);
+}
+
 // Energy of one phase cell from the step-1 quotients. quotient(p, i) is P at band
 // position p (from mu = 0) and local radial index i, for the cell's z row and sector.
 // cr are the radial inversion weights of the stencil starting at `first`, cb the band
 // weights of band position kh, dx1 and dxi the cell widths. high returns the unlimited
-// fourth-order value and bounded the value after the bound clip (BoundedEnergy).
+// fourth-order value and bounded the value after the bound clips, before the positivity
+// clamp.
+//
+// The bounds: in latitude, BoundedEnergy against the low-order band energies of the
+// radially inverted quotient. Next to the axis (axis_cell = the cell's radial index from
+// the axis, < kAxisBoundCells, with the radial stencil starting at the axis cell, i.e.
+// `first` is the axis cell) the radial inversion is one-sided and can ring when radiation
+// passes a few cells off the axis; the latitude bounds inherit that ringing. There the
+// value is also clipped radially: v0_t, t = 0..3, is the latitude-limited energy of the
+// radially low-order inversion AxisLowOrder of cell t; the bounds are
+// [min, max] of v0 over the cell and its radial neighbours (the odd continuation across
+// the axis, below), widened by half the smallest same-signed second difference of v0
+// around the cell, as in latitude. Pass axis_cell < 0 elsewhere.
 template <class Quotient>
 KOKKOS_INLINE_FUNCTION Real RecoverEnergy(const Quotient& quotient, const Real cr[5], int first,
                                           const Real cb[5], int kh, int hemisphere, Real dx1,
-                                          Real dxi, Real& high, Real& bounded) {
+                                          Real dxi, Real& high, Real& bounded,
+                                          int axis_cell = -1) {
   const int kf = BandStencilStart(kh, hemisphere);
   Real r[5], low[5];
   high = 0;
@@ -222,7 +252,49 @@ KOKKOS_INLINE_FUNCTION Real RecoverEnergy(const Quotient& quotient, const Real c
   high /= dxi;
   for (int s = 0; s < 5; ++s)
     low[s] = LowOrderBand(kf + s, r[s], kf + s == 0 ? r[1] : 0) / dxi;
-  return BoundedEnergy(high, low, kh, kf, hemisphere, bounded);
+  const Real v = BoundedEnergy(high, low, kh, kf, hemisphere, bounded);
+  if (axis_cell < 0 || axis_cell >= kAxisBoundCells) return v;
+  // Radially low-order, latitude-limited energies of the axis cells 0..3.
+  Real v0[4];
+  for (int t = 0; t < 4; ++t) {
+    Real rt[5], lt[5], ht = 0, unused;
+    for (int s = 0; s < 5; ++s) {
+      rt[s] = AxisLowOrder(t, quotient(kf + s, first + t), quotient(kf + s, first + 1)) / dx1;
+      ht += cb[s] * rt[s];
+    }
+    for (int s = 0; s < 5; ++s)
+      lt[s] = LowOrderBand(kf + s, rt[s], kf + s == 0 ? rt[1] : 0) / dxi;
+    v0[t] = BoundedEnergy(ht / dxi, lt, kh, kf, hemisphere, unused);
+  }
+  // Odd continuation across the axis: the energy state vanishes linearly there, so a
+  // linear profile has no curvature and the axis cell's lower bound is <= 0 (the
+  // positivity clamp); the upper bound catches the overshoot.
+  auto at = [&](int t) { return t < 0 ? -v0[-1 - t] : v0[t]; };
+  const int c = axis_cell;
+  const Real lo = fmin(fmin(at(c - 1), at(c)), at(c + 1));
+  const Real hi = fmax(fmax(at(c - 1), at(c)), at(c + 1));
+  Real smallest = 0;
+  int sign = 0;
+  for (int p = (c - 1 < 0 ? 0 : c - 1); p <= c + 1; ++p) {
+    const Real d2 = at(p - 1) - 2 * at(p) + at(p + 1);
+    const int ds = d2 > 0 ? 1 : (d2 < 0 ? -1 : 0);
+    if (p == (c - 1 < 0 ? 0 : c - 1)) {
+      sign = ds;
+      smallest = fabs(d2);
+    } else {
+      if (ds != sign) sign = 0;
+      smallest = fmin(smallest, fabs(d2));
+    }
+  }
+  // Where v0 is monotone through the cell, the cell mean of a monotone profile lies
+  // between its neighbours' means; near the axis those differ by O(1) relative (e ~ rho),
+  // far more than the O(h^2) error of v0, so no allowance is needed there. The curvature
+  // allowance keeps a smooth extremum inside the cell at full order.
+  const Real left = at(c - 1), mid = at(c), right = at(c + 1);
+  const bool monotone = (left <= mid && mid <= right) || (left >= mid && mid >= right);
+  const Real allowance = !monotone && sign != 0 ? 0.5 * smallest : 0;
+  bounded = fmin(fmax(bounded, lo - allowance), hi + allowance);
+  return fmax(bounded, 0.);
 }
 
 // Per-conversion tally of the limiter (interior phase cells), reduced on the device into
