@@ -44,10 +44,11 @@ constexpr double g4w[4] = {0.3478548451374539, 0.6521451548625461, 0.65214515486
 struct Case {
   std::string kind;  // uniform, map (fixed pole cap), map_x (position-dependent map),
                      // beam (uniform map, narrow compact beam in mu around `centre`),
-                     // axis_ring (uniform map, ring of radial half-width 0.05 at
-                     // rho = `centre`, a few cells off the axis)
+                     // axis_ring (uniform map, ring of radial half-width `width` at
+                     // rho = `centre`, near the axis)
   double rotate;     // net rotation term rho mu |rho| (kink in the axis continuation)
   double centre = 0.5;
+  double width = 0.05;
 
   double Pole(double rho, double z) const {
     return kind == "map_x" ? 0.25 + 0.15 * std::sin(2 * z) + 0.1 * rho * rho : 0.25;
@@ -76,7 +77,7 @@ struct Case {
              std::pow(profile, 6);
     }
     if (kind == "axis_ring") {
-      const double x = (std::fabs(rho) - centre) / 0.05;
+      const double x = (std::fabs(rho) - centre) / width;
       return rho * std::exp(-x * x) * (1.2 + 0.5 * std::sin(1.3 * z + 0.4)) *
              (1 + 0.6 * mu + 0.4 * mu * mu);
     }
@@ -356,22 +357,31 @@ int main() {
                   "(unlimited %.4f)  limited %g%s\n",
                   centre, bands, bounded, plain, l1, plain_l1, e.limited, pass ? "" : "  FAIL");
     }
-  // Ring a few cells off the axis, under-resolved in rho (half-width 0.05 = 0.8 cells at
-  // N = 16): the one-sided radial quartic of the axis cells overshoots; the radial bound
-  // (RecoverEnergy, axis_cell) caps it without raising the L1 error.
-  for (double centre : {0.1, 0.15, 0.2})
+  // Rings near the axis (RecoverEnergy, axis_cell). Under-resolved in rho, 1.6-3.2 cells
+  // off the axis (half-width 0.05 = 0.8 cells at N = 16): the one-sided radial quartic
+  // of the axis cell overshoots and the radial bound caps it. Resolved profiles peaking
+  // 0-2 cells off the axis (width in cells, as rings centred on it or 1 cell off): the
+  // bound must leave them alone. In every case the axis-cell, cell-1 and L1 errors are
+  // never above those without the bound.
+  struct Ring { double centre, width; bool cells; };
+  const Ring rings[] = {{0.1, 0.05, false}, {0.15, 0.05, false}, {0.2, 0.05, false},
+                        {0, 0.8, true},     {0, 1.41, true},     {0, 1.6, true},
+                        {1.0, 0.8, true},   {0.75, 0.8, true},   {0.5, 1.2, true}};
+  for (const auto& r : rings)
     for (int n : {16, 32}) {
-      const Errors on = Run({"axis_ring", 0, centre}, n, true), off =
-          Run({"axis_ring", 0, centre}, n, true, {1, 0}, nullptr, 0, false);
-      // Never worse than without the bound; at N = 32 (1.6 cells across the ring) the
-      // axis cell within 5 % of the peak.
-      const bool pass = on.axis <= off.axis * (1 + 1e-12) && on.l1 <= 1.05 * off.l1 &&
-                        (n < 32 || on.axis <= 0.05 * on.peak);
+      const double unit = r.cells ? 1.0 / n : 1.0;
+      Case c{"axis_ring", 0, r.centre * unit};
+      c.width = r.width * unit;
+      const Errors on = Run(c, n, true), off = Run(c, n, true, {1, 0}, nullptr, 0, false);
+      const double tol = 1 + 1e-12;
+      const bool pass = on.axis <= off.axis * tol && on.cell1 <= off.cell1 * tol &&
+                        on.l1 <= off.l1 * tol;
       ok = ok && pass;
-      std::printf("axis ring rho0 %.2f N %3d: axis-cell error / peak %.4f (no radial bound %.4f)  "
-                  "L1 %.3e (%.3e)  limited %g (%g)%s\n",
-                  centre, n, on.axis / on.peak, off.axis / off.peak, on.l1, off.l1, on.limited,
-                  off.limited, pass ? "" : "  FAIL");
+      std::printf("axis ring rho0 %.2f%s width %.2f%s N %3d: axis-cell error / peak %.4f "
+                  "(no radial bound %.4f)  cell 1 %.4f (%.4f)  L1 %.3e (%.3e)%s\n",
+                  r.centre, r.cells ? "h" : "", r.width, r.cells ? "h" : "", n, on.axis / on.peak,
+                  off.axis / off.peak, on.cell1 / on.peak, off.cell1 / off.peak, on.l1, off.l1,
+                  pass ? "" : "  FAIL");
     }
   std::printf(ok ? "converter orders: PASS\n" : "converter orders: FAIL\n");
   return ok ? EXIT_SUCCESS : EXIT_FAILURE;

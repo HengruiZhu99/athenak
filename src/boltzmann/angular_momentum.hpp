@@ -15,8 +15,8 @@
 //   step 2  v  = exact weighted inversions of P for the weight t = rho along the radial
 //                index and t = xi_h along the bands, each a quartic fitted to five cell
 //                means of t q (WeightedInverse), then bounded in latitude by the low-order
-//                energies of the band and its neighbours (BoundedEnergy), and in the two
-//                cells next to the axis also radially (RecoverEnergy, axis_cell).
+//                energies of the band and its neighbours (BoundedEnergy), and in the axis
+//                cell also radially (RecoverEnergy, axis_cell).
 //
 // The functions here are the pointwise pieces of that conversion; they hold no Kokkos
 // views so the host unit test (tst/unit/boltzmann/angular_momentum_converter.cpp) runs
@@ -202,8 +202,11 @@ KOKKOS_INLINE_FUNCTION Real BoundedEnergy(Real high, const Real low[5], int kh, 
   return fmax(bounded, 0.);
 }
 
-// Radial cells next to the axis whose energy is also bounded radially (RecoverEnergy).
-constexpr int kAxisBoundCells = 2;
+// Radial cells next to the axis whose energy is also bounded radially (RecoverEnergy):
+// the axis cell only. Bounding cell 1 as well clipped resolved profiles that peak 1-2
+// cells off the axis (cell-1 error up 15-300x, L1 up to 4x; the low-order cell-1 value
+// sits below the mean at a peak) and helped only one under-resolved case.
+constexpr int kAxisBoundCells = 1;
 
 // Low-order radial inversion of axis-counted cell t (rho in [t, t + 1] cell widths) from
 // P_t = <rho q>_t, in units of dx1 (divide by dx1 for <q>_t). Cell t >= 1:
@@ -226,7 +229,7 @@ KOKKOS_INLINE_FUNCTION Real AxisLowOrder(int t, Real p_t, Real p_1) {
 // clamp.
 //
 // The bounds: in latitude, BoundedEnergy against the low-order band energies of the
-// radially inverted quotient. Next to the axis (axis_cell = the cell's radial index from
+// radially inverted quotient. In the axis cell (axis_cell = the cell's radial index from
 // the axis, < kAxisBoundCells, with the radial stencil starting at the axis cell, i.e.
 // `first` is the axis cell) the radial inversion is one-sided and can ring when radiation
 // passes a few cells off the axis; the latitude bounds inherit that ringing. There the

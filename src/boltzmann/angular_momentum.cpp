@@ -208,7 +208,7 @@ void Boltzmann::FormEnergyState() {
                           0, j, ii);
         };
         Real high, bounded;
-        // Radial bound next to the axis, where the stencil starts at the axis cell.
+        // Radial bound in the axis cell (stencil starting at the axis; kAxisBoundCells).
         const int axis_cell = axis && global - offset == 0 ? global : -1;
         const Real v = am::RecoverEnergy(quotient, cr, first, cb, kh, hemisphere, size.dx1, dxi,
                                          high, bounded, axis_cell);
