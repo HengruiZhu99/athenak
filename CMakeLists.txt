@@ -334,6 +334,13 @@ if (Athena_BUILD_UNIT_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR})
     target_link_libraries(athena_boltzmann_fourth_accuracy PRIVATE Kokkos::kokkos)
     add_test(NAME boltzmann_fourth_accuracy COMMAND athena_boltzmann_fourth_accuracy)
+    add_executable(athena_boltzmann_angular_momentum_converter
+        tst/unit/boltzmann/angular_momentum_converter.cpp)
+    target_include_directories(athena_boltzmann_angular_momentum_converter PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR})
+    target_link_libraries(athena_boltzmann_angular_momentum_converter PRIVATE Kokkos::kokkos)
+    add_test(NAME boltzmann_angular_momentum_converter
+        COMMAND athena_boltzmann_angular_momentum_converter)
     add_executable(athena_boltzmann_fourth_amr tst/unit/boltzmann/fourth_amr.cpp)
     target_include_directories(athena_boltzmann_fourth_amr PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_BINARY_DIR})

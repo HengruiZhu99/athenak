@@ -31,8 +31,10 @@ void Boltzmann::BuildMap(Real time) {
   map_clock = time;
   const bool moved = !map_valid || blend != map_blend || rate != map_rate;
   // On a prescribed metric an unchanged map keeps its table and the cached
-  // characteristic fields. An evolving mesh retabulates every stage.
-  if (!moved && fixed_metric) return;
+  // characteristic fields. An evolving mesh retabulates every stage, except with the
+  // angular-momentum state: the table does not depend on the metric, and keeping it
+  // keeps the energy recovered from the state (its weight reads the table) as well.
+  if (!moved && (fixed_metric || conserve_j)) return;
   if (moved) speed_cache_valid = false;
   map_blend = blend;
   map_rate = rate;
@@ -51,6 +53,12 @@ void Boltzmann::BuildMap(Real time) {
   const int nj = table.extent_int(3), ni = table.extent_int(4), bands = nmu,
             hemisphere = nmu_half, last = pack->nmb_thispack - 1, sectors = npsi;
   const Real start = mu_min, h = dmu, hp = dpsi;
+  // The angular-momentum state's weight factor |mu| / |xi| (its own table).
+  const bool weighted = conserve_j;
+  const auto ratio_table = weight_ratio;
+  // The angular-momentum state's energy depends on the map through its weight; this
+  // point is reached only when the map moved (or energy mode retabulates).
+  InvalidateEnergyState(true);
   par_for(
       "latitude map parameters", DevExeSpace(), 0, last, 0, nj - 1, 0, ni - 1,
       KOKKOS_LAMBDA(int m, int j, int i) {
@@ -139,9 +147,10 @@ void Boltzmann::BuildMap(Real time) {
         at(edge_dr) = e.dc * fields(m, 4, j, i) + e.dd * fields(m, 5, j, i);
         at(edge_dz) = e.dc * fields(m, 6, j, i) + e.dd * fields(m, 7, j, i);
         at(centre) = map(lo + 0.5 * h, guess(centre)).mu;
-        Real s = 0, sm = 0, mean = 0, m2 = 0;
+        Real s = 0, sm = 0, mean = 0, m2 = 0, ratio = 0;
         for (int q = 0; q < 4; ++q) {
-          const MapPoint n = map(lo + 0.5 * h * (1 + rule.node[q]), guess(node + q));
+          const Real xi = lo + 0.5 * h * (1 + rule.node[q]);
+          const MapPoint n = map(xi, guess(node + q));
           at(node + q) = n.mu;
           at(node_jac + q) = n.jac;
           const Real sine = sqrt(fmax(0., 1 - n.mu * n.mu)), w = 0.5 * rule.weight[q];
@@ -149,11 +158,14 @@ void Boltzmann::BuildMap(Real time) {
           sm += w * sine * n.mu;
           mean += w * n.mu;
           m2 += w * n.mu * n.mu;
+          // The Gauss nodes never reach xi = 0, where |mu| / |xi| tends to dM/dxi.
+          if (weighted) ratio += w * fabs(n.mu) / fabs(xi);
         }
         at(mean_s) = s;
         at(mean_sm) = sm;
         at(mean_m) = mean;
         at(mean_m2) = m2;
+        if (weighted) ratio_table(m, band, 0, j, i) = ratio;
       });
   par_for(
       "latitude map rules", DevExeSpace(), 0, last, 0, bands - 1, 0, nj - 1, 0, ni - 1,
@@ -224,7 +236,8 @@ void Boltzmann::BuildMap(Real time) {
 void Boltzmann::AdaptMap(Real time, Real duration) {
   const auto sizes = pack->pmb->mb_size.d_view;
   const auto b = pack->pmesh->mb_indcs;
-  const auto state = u;
+  // Energy state: u, or the energy recovered from the angular-momentum state.
+  const auto state = Energy();
   const auto table = map_table;
   const auto in_plane = sector_table;
   const auto lat = lattice;

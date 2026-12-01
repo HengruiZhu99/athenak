@@ -127,6 +127,13 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
         photons->nmu!=pin->GetInteger("boltzmann_restart","nmu") ||
         photons->mu_min!=pin->GetReal("boltzmann_restart","mu_min"))
       Kokkos::abort("restart Boltzmann angular grid mismatch");
+    // A restart written before the option holds the energy state.
+    const std::string conserved =
+        pin->DoesParameterExist("boltzmann_restart","conserved") ?
+        pin->GetString("boltzmann_restart","conserved") : "energy";
+    if (conserved != (photons->conserve_j ? "angular_momentum" : "energy"))
+      Kokkos::abort("restart Boltzmann state (boltzmann_restart/conserved) differs from "
+                    "boltzmann/conserved");
     if (global_variable::my_rank==0) {
       photons->escaped=pin->GetReal("boltzmann_restart","escaped_energy");
       photons->escaped_j=pin->GetReal("boltzmann_restart","escaped_j");

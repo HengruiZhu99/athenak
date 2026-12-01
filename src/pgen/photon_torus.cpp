@@ -142,17 +142,19 @@ double BinMass(const Torus& t, double radius, double m0, double dm, double a0,
   return sum * (hi - lo) / 4;
 }
 
-// Integral of (1 - ((x - c) / h)^2)^k over [lo, hi]. Clipped to the support the
-// integrand is a polynomial of degree 2k <= 14, which eight-point Gauss
-// quadrature integrates exactly.
-double ProfileIntegral(double lo, double hi, double c, double h, int k) {
+// Integral of (1 - ((x - c) / h)^2)^k over [lo, hi], times |x| when weighted (the
+// angular-momentum state's |mu|). Clipped to the support the integrand is a polynomial
+// of degree 2k <= 14, or 2k + 1 <= 15 with the weight because the support lies in one
+// hemisphere, which eight-point Gauss quadrature integrates exactly.
+double ProfileIntegral(double lo, double hi, double c, double h, int k, bool weighted = false) {
   lo = std::max(lo, c - h);
   hi = std::min(hi, c + h);
   if (hi <= lo) return 0;
   double sum = 0;
   for (int i = 0; i < 8; ++i) {
-    const double x = ((lo + hi + (hi - lo) * q[i]) / 2 - c) / h;
-    sum += wt[i] * std::pow(std::max(0., 1 - x * x), k);
+    const double at = (lo + hi + (hi - lo) * q[i]) / 2, x = (at - c) / h;
+    const double profile = std::pow(std::max(0., 1 - x * x), k);
+    sum += wt[i] * (weighted ? std::abs(at) * profile : profile);
   }
   return sum * (hi - lo) / 2;
 }
@@ -160,10 +162,12 @@ double ProfileIntegral(double lo, double hi, double c, double h, int k) {
 // Exact bin averages of the family's momentum shape. AthenaK's angular moments
 // (moment_order = 4) then match the elliptic solve's moments to fourth order.
 // `edges` holds the nmu + 1 band edges in mu and `turns` the npsi + 1 sector
-// edges in psi over one turn; empty means the uniform grid.
+// edges in psi over one turn; empty means the uniform grid. With `weighted` the band
+// factors integrate |mu| Phi(mu) (angular-momentum state); the launch check uses the
+// unweighted sums either way.
 void FamilyBins(const Torus& t, const boltzmann::Boltzmann& p, std::vector<double>& band,
                 std::vector<double>& sector, const std::vector<double>& edges = {},
-                const std::vector<double>& turns = {}) {
+                const std::vector<double>& turns = {}, bool weighted = false) {
   const double total = ProfileIntegral(-1, 1, 0, 1, t.k);
   band.assign(p.nmu, 0);
   sector.assign(p.npsi, 0);
@@ -171,10 +175,14 @@ void FamilyBins(const Torus& t, const boltzmann::Boltzmann& p, std::vector<doubl
   for (int h = 0; h < p.nmu; ++h) {
     const double lo = edges.empty() ? p.mu_min + h * p.dmu : edges[h];
     const double hi = edges.empty() ? lo + p.dmu : edges[h + 1];
-    band[h] = (0.5 * (1 + t.s) * ProfileIntegral(lo, hi, t.mu0, t.dmu, t.k) +
-               0.5 * (1 - t.s) * ProfileIntegral(lo, hi, -t.mu0, t.dmu, t.k)) /
-              (t.dmu * total);
-    sum_band += band[h];
+    auto share = [&](bool w) {
+      return (0.5 * (1 + t.s) * ProfileIntegral(lo, hi, t.mu0, t.dmu, t.k, w) +
+              0.5 * (1 - t.s) * ProfileIntegral(lo, hi, -t.mu0, t.dmu, t.k, w)) /
+             (t.dmu * total);
+    };
+    const double plain = share(false);
+    band[h] = weighted ? share(true) : plain;
+    sum_band += plain;
   }
   for (int n = 0; n < p.npsi; ++n) {
     const double lo = turns.empty() ? n * p.dpsi : turns[n];
@@ -191,7 +199,10 @@ void FamilyBins(const Torus& t, const boltzmann::Boltzmann& p, std::vector<doubl
 }  // namespace
 
 namespace {
-void FillPhotons(const Torus& t, MeshBlockPack* pack);
+// Project the torus onto the bins of `target`: the energy state, or with `weighted` the
+// angular-momentum state.
+void FillPhotons(const Torus& t, MeshBlockPack* pack, bool weighted,
+                 DvceArray5D<Real> target);
 }  // namespace
 
 void InitializePhotonTorus(MeshBlockPack* pack, ParameterInput* pin) {
@@ -199,6 +210,8 @@ void InitializePhotonTorus(MeshBlockPack* pack, ParameterInput* pin) {
   auto* photons = pack->pboltzmann;
   if (photons->adaptive && !t.family)
     throw std::runtime_error("the adaptive latitude map needs the smooth ring family");
+  if (photons->conserve_j && !t.family)
+    throw std::runtime_error("the angular-momentum state needs the smooth ring family");
   const auto& v = pack->pz4c->layout;
   if (v.centering != z4c::Z4cGridCentering::vertex ||
       z4c_irisk::SelectAdmMap(pack->z4c_symmetry) !=
@@ -237,29 +250,40 @@ void InitializePhotonTorus(MeshBlockPack* pack, ParameterInput* pin) {
   pack->pz4c->ApplyVertexAxisRegularity(pack->pz4c->u0, 0, "initial_data");
   pack->pz4c->ReconstructAxisParityGhosts();
   pack->pz4c->Z4cToADM(pack);
-  FillPhotons(t, pack);
   // The family is known in closed form, so the map is fitted to its own
-  // projection and the projection repeated on the fitted map.
+  // projection and the projection repeated on the fitted map. The map reads the
+  // energy state. The angular-momentum state keeps the energy projection on the final
+  // map in its energy array, pinned for the problem generator's consumers, and receives
+  // one weighted fill of u on that map.
   const int passes = photons->adaptive ? pin->GetOrAddInteger("boltzmann", "map_passes", 3) : 0;
+  const auto energy = photons->Energy();
+  FillPhotons(t, pack, false, energy);
   for (int pass = 0; pass < passes; ++pass) {
     photons->BuildMap(pack->pmesh->time);
     photons->AdaptMap(pack->pmesh->time, 0);
     photons->BuildMap(pack->pmesh->time);
-    FillPhotons(t, pack);
+    FillPhotons(t, pack, false, energy);
+  }
+  if (photons->conserve_j) {
+    FillPhotons(t, pack, true, photons->u);
+    photons->PinEnergyState();
   }
 }
 
 namespace {
-void FillPhotons(const Torus& t, MeshBlockPack* pack) {
+void FillPhotons(const Torus& t, MeshBlockPack* pack, bool weighted,
+                 DvceArray5D<Real> target) {
   auto* photons = pack->pboltzmann;
   const auto b = pack->pmesh->mb_indcs;
   auto size = pack->pmb->mb_size.h_view;
   auto metric = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(),
                                                     pack->padm->u_adm);
-  auto u = create_mirror(photons->u);
+  auto u = create_mirror(target);
   Kokkos::deep_copy(u, 0.);
+  if (weighted && (!t.family || photons->transport_order != 4))
+    throw std::runtime_error("the angular-momentum fill needs the ring family and FV4");
   std::vector<double> mass(photons->nang), band, sector, edges, turns;
-  if (t.family) FamilyBins(t, *photons, band, sector);
+  if (t.family) FamilyBins(t, *photons, band, sector, {}, {}, weighted);
   for (int m = 0; m < pack->nmb_thispack; ++m) {
     for (int j = b.js - 1; j <= b.je + 1; ++j)
       for (int i = b.is - 1; i <= b.ie + 1; ++i) {
@@ -278,10 +302,13 @@ void FillPhotons(const Torus& t, MeshBlockPack* pack) {
               if (photons->adaptive) {
                 photons->MapEdges(rho, z, edges);
                 photons->SectorEdges(rho, z, turns);
-                FamilyBins(t, *photons, band, sector, edges, turns);
+                FamilyBins(t, *photons, band, sector, edges, turns, weighted);
               }
-              const double scale = e * rho * std::pow(psi4, 1.5) /
-                                   (nq * nq * photons->dmu * photons->dpsi);
+              // Energy: e rho psi^6. Angular momentum: times |xi| = |rho| psi^2,
+              // written even in rho, e rho^2 psi^8.
+              const double scale =
+                  (weighted ? e * rho * rho * psi4 * psi4 : e * rho * std::pow(psi4, 1.5)) /
+                  (nq * nq * photons->dmu * photons->dpsi);
               for (int n = 0; n < photons->nang; ++n)
                 u(m, n, 0, j, i) +=
                     scale * band[n / photons->npsi] * sector[n % photons->npsi];
@@ -315,7 +342,7 @@ void FillPhotons(const Torus& t, MeshBlockPack* pack) {
           }
       }
   }
-  Kokkos::deep_copy(photons->u, u);
+  Kokkos::deep_copy(target, u);
 }
 }  // namespace
 
@@ -335,8 +362,9 @@ void AuditPhotonTorus(MeshBlockPack* pack, ParameterInput* pin) {
                                                         pack->ptmunu->u_tmunu);
   auto mom = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(),
                                                  pack->pboltzmann->moments);
+  // The energy state (recovered from the angular-momentum state when that is evolved).
   auto u = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(),
-                                               pack->pboltzmann->u);
+                                               pack->pboltzmann->Energy());
   const auto& v = pack->pz4c->layout;
   const auto& b = pack->pmesh->mb_indcs;
   std::string rank = std::to_string(global_variable::my_rank);

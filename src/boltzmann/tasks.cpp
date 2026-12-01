@@ -32,7 +32,9 @@ TaskStatus Boltzmann::AcceptedStress(Driver* driver, int stage) {
   // Constraints and output consume the accepted stress only on the final stage.
   // Each intermediate stage already builds its own source before the Z4c RHS.
   if (stage != driver->nexp_stages) return TaskStatus::complete;
+  accepting_stress = true;
   auto status = GeometryAndStress(driver, stage);
+  accepting_stress = false;
   // Store the CFL bound of the accepted metric, as on a checkpoint restart.
   // Its characteristic fields are reused by the next first-stage flux.
   // On a prescribed metric only an occupancy-dependent bound changes in time.
@@ -41,11 +43,13 @@ TaskStatus Boltzmann::AcceptedStress(Driver* driver, int stage) {
   // Once a ramp has ended, measure the accepted state and start the next one.
   // A new ramp leaves the map and its rate unchanged at its first instant.
   const Real accepted = pack->pmesh->time + pack->pmesh->dt;
-  if (adaptive && adapt_interval > 0 && accepted >= ramp_start + ramp_time)
+  if (adaptive && adapt_interval > 0 && accepted >= ramp_start + ramp_time) {
+    EnsureEnergyState();  // the map deposit reads the accepted energy
     // The map trails the radiation by one ramp, so a ramp may not outlast the
     // light crossing of map_lag control cells.
     AdaptMap(accepted, std::min(adapt_interval * pack->pmesh->dt,
                                 map_lag * std::min(lattice.dr, lattice.dz)));
+  }
   return status;
 }
 
@@ -133,6 +137,10 @@ void Boltzmann::Ghosts(bool coarse_only) {
 TaskStatus Boltzmann::RecvState(Driver*, int) {
   auto status = boundary->RecvAndUnpackCC(u, coarse);
   if (status != TaskStatus::complete) return status;
+  // New ghosts: the energy is recovered from u again (and no longer pinned to the
+  // problem generator's projection).
+  energy_pinned = false;
+  InvalidateEnergyState();
   Ghosts();
   if (pack->pmesh->multilevel) {
     boundary->FillCoarseInBndryCC(u, coarse);
@@ -147,6 +155,8 @@ void Boltzmann::Synchronize(Driver* driver) {
   speed_cache_valid = false;
   map_valid = false;
   map_warm = false;
+  // Start, restart or new blocks after refinement: mesh, metric and state may all be new.
+  InvalidateEnergyState(true);
   InitRecv(driver, -1);
   SendState(driver, -1);
   Clear(driver, -1);

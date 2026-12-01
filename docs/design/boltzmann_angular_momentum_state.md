@@ -1,6 +1,7 @@
 # Angular-momentum state for the axisymmetric Boltzmann transport
 
-Status: design, revised after independent verification (branch `science/photon-jcons`), 2026-12-01.
+Status: implemented (branch `science/photon-jcons`), revised after independent verification and two
+rounds of code review, 2026-12-01.
 Verification reports, scripts and measured orders: `docs/design/jcons_verification/`.
 
 ## Goal
@@ -102,9 +103,32 @@ occupancy sentinel and every `fmax(0, u)` keep their present meaning on the stat
 Every consumer that interprets the state as energy (cell moments and coupling, history photon_E, the
 AdaptMap deposit, the step-bound occupancy and peak, the torus audit) reads an energy array v_n, the
 phase-cell mean of e (the present energy state, same normalisation and the same EVEN convention across
-the axis), recovered from u. v is formed once at the top of GeometryAndStress, after BuildMap and before
-the fixed-metric early return, on interior cells plus one ghost layer; FluxesFourth (peak, occupancy,
-step_diagnostic) and AdaptMap read that array, so Synchronize, AcceptedStress and a restart give the same v.
+the axis), recovered from u on interior cells plus one ghost layer. The recovery is lazy
+(`EnsureEnergyState`): it runs only when a consumer reads v and u, its ghosts, the map or the metric changed
+since the last recovery; v is a function of (u, map, metric) only, so Synchronize, AcceptedStress and a
+restart see the same v for the same state.
+
+* Staleness. Update and RecvState mark v stale. BuildMap marks v and the smooth weight factor stale when it
+  retabulates; in K mode it retabulates only when the map moved (a ramp in progress, AdaptMap with zero
+  duration, Synchronize, restart), also on an evolving metric, because the table does not depend on the
+  metric (energy mode keeps retabulating every stage there). The metric is tracked by `Z4c::adm_epoch`, the
+  number of `Z4cToADM` calls: on an evolving metric EnsureEnergyState marks v and the weight stale when the
+  epoch differs from that of the last recovery. Synchronize marks everything stale.
+* Consumers. GeometryAndStress recovers v only when its moments feed something: with back-reaction (every
+  stage it computes), at stage 0 (Synchronize, the problem generator) and for the accepted stress. Without
+  back-reaction the moments of the run-task stages feed nothing (outputs, history and refinement read the
+  accepted ones), so they are formed from the last recovered v, i.e. from the previous accepted state, on a
+  prescribed or an evolving metric. FluxesFourth recovers v only when it computes the step bound with an
+  occupancy threshold (bound_step and timestep_floor > 0). Its other reads of v (the occupancy comparisons of
+  the bound, the multilevel coarse donors, step_diagnostic) compare v with threshold = -1 whenever that
+  recovery did not run (timestep_floor = 0, or not a bound step); v > -1 holds for any v >= 0, so a stale v
+  cannot change them. AcceptedStress recovers v before AdaptMap, and RingHistory before it integrates
+  photon_E (both normally find it fresh).
+* Count per SSPRK(10,4) step (kernel call counts, N = 48, 12 x 24 bins, 8 steps, see section 3): one
+  recovery (AcceptedStress) without back-reaction, on a prescribed or an evolving metric and with either
+  latitude map; ten with back-reaction on an evolving metric (stages 2-10 and AcceptedStress; stage 1 finds
+  the accepted v fresh, since u, the map and adm_epoch are unchanged in between). The smooth weight is rebuilt
+  with each recovery on an evolving metric and only after a map change on a prescribed one.
 
 The weight w = |mu| |xi| vanishes linearly at the axis and at mu = 0, and a plain FV4 quotient u/<w>
 amplifies the O(h^2) covariance error to O(h) in the first cell and the first band (a 3.7 % error in the
@@ -117,32 +141,56 @@ are divided out exactly and the FV4 product rule is used only for a smooth, nonv
 Step 1 (FV4 quotient by the smooth factor): with delta_d A = A_{+1} - A_{-1} and delta2_d the centred
 second difference,
 
-    Phat_cb  = < |M| / xi_h >_xi over band b at cell centre c (new map slot; uniform: 1) * sqrt(g_yy)_c
+    Phat_cb  = < |M| / xi_h >_xi over band b at cell centre c (K-mode table weight_ratio, filled by
+               BuildMap; uniform: 1) * sqrt(g_yy)_c
     What_cb  = Phat_cb + (delta2_rho Phat + delta2_z Phat)/24             (point-to-mean, 4th order)
     P0       = u / What
     P        = ( u - sum_{d = rho, z, xi} delta_d What delta_d P0 / 48 ) / What      (= <rho xi_h e>).
 
 delta_xi stays inside the hemisphere and is one-sided (2nd order) at its ends; delta_rho at the axis cell
-uses the even ghost copy (What is even, so delta_rho What = O(h^2) there and the rotation kink of the ghost
-does not matter at 4th order).
+uses the even ghost copy (What is even, so delta_rho What = O(h^2) there). The product-rule error this leaves
+in P is O(h^4), and in the axis cell P ~ h^2 (rho e ~ rho^2), so the axis cell is third order in absolute
+error but only second order relative to |<e>| whenever What varies with rho (an adaptive map, a curved
+metric); when What does not depend on rho (flat space, uniform latitude) that term is absent.
 
 Step 2 (exact weighted 1D inversions): along rho, for each cell i (global index from the axis,
 rho_c/h = i + 1/2) fit a quartic q over the five cells first..first+4, first = max(i - 2, 0) near the axis
 (one-sided, interior cells only), centred elsewhere, such that <t q>_s = P_s with t = rho, and take <q>_i;
 then the same along xi with t = xi_h inside the hemisphere (first = clamp(b - 2, 0, nmu_half - 5)). The
 coefficients depend only on the global cell index (resp. band index) and can be tabulated once; away from
-the zero they are equivalent to the FV4 quotient. Measured orders (two-step prototype, kq.py):
-interior 4.0, mu = 0 band 4.0, pole band 4.0, axis cell 3.0 (error/|<e>| = 4e-7 at N = 128), L1 4.0,
-also for a position-dependent adaptive map. Requires nmu_half >= 5.
+the zero they are equivalent to the FV4 quotient. Measured orders (two-step prototype kq.py, identical to
+the C++ unit test tst/unit/boltzmann/angular_momentum_converter.cpp): interior 4.0, pole band 4.0, L1 4.0;
+axis cell 3.0 absolute (3.01, 2.93, 3.04, 3.04 for uniform, uniform+rot, map, map_x) and 2.0 relative
+('axis rel': 2.02, 1.94, 2.04, 2.04; error/|<e>| = 4e-7 at N = 128), all test fields having a
+rho-dependent What. The mu = 0 band is 4.0 for uniform bands but 3.0 for a mapped
+latitude (also position dependent): there W_hat varies in xi, the one-sided second-order xi difference of
+W_hat in step 1 leaves O(h^4), and step 2 divides by xi_h ~ h (map: 3.06, map_x: 3.03; kq.py 3.12). A
+third-order one-sided xi difference at the hemisphere ends would restore 4. Outflow-ended data (one-sided
+step-1 differences, clamped radial stencils) keep order 4 at the data ends. Requires nmu_half >= 5.
 
 Ghosts of v: the axis ghost column is filled by the same continuation Ghosts() applies to u (band kept,
 sector s -> (3S/2 - 1 - s) mod S), so v is even across the axis like the energy state. Other ghost-layer
 cells use the available ghost u with stencils clamped to the data (accuracy there only matters for
 source_order = 2).
 
-Positivity: v = v0 + theta (v_ho - v0) with the largest theta in [0, 1] that keeps v >= 0, where v0 is the
-step-1 estimate divided by the exact means of the two linear factors; the number of limited cells is
-reported in history.
+Latitude limiter (replaces the positivity-only blend, which reduced to max(v_ho, 0) and let the quartic
+xi inversion overshoot by tens of percent for beams narrower than a few bands). With R_p = the radially
+inverted step-1 quotient at band position p (= <xi_h e> per dxi, already computed for the five stencil bands),
+the low-order energy is v0_p = R_p / (p + 1/2) / dxi, and at the mu = 0 band, where that is only first order,
+the linear weighted fit through bands 0 and 1, v0_0 = (19 R_0 - R_1) / (8 dxi). v_ho is clipped to
+[min, max] of v0 over the band and its hemisphere neighbours, widened by half the smallest same-signed
+second difference of v0 around the band (zero when the second differences change sign, as at an
+under-resolved peak; at the hemisphere ends the two nearest interior second differences), and then to v >= 0.
+The allowance keeps smooth extrema and the mu = 0 band at full order: the unit test fields are never limited
+and their orders are unchanged; on the under-resolved ring beam (mu0 = 0.2, half-width 0.1) the band-sum
+energy error at 12 uniform bands drops from +47 % to +8 %, at 6 bands with mu0 = 0.5 from +32 % to +2.6 %
+(tst/unit/boltzmann/angular_momentum_converter.cpp, 'beam'). All of it is in `RecoverEnergy` /
+`BoundedEnergy` (angular_momentum.hpp), which the kernel and the unit test share. History reports the two
+parts separately: the bound clip (e_clip_n cells, e_clip_dE energy added) and the positivity clamp
+(e_pos_n, e_pos_dE); see 2.6 for their usual size. Tried and not
+adopted: clipping without the allowance (smooth L1 order drops to 2, Linf to 1), falling back to v0 instead
+of clipping, and adding the hard per-band bounds R_p / (p + 1) <= v dxi <= R_p / p (both within 1 % of the
+adopted limiter, within one percentage point of photon_E, in the flat ring runs).
 
 No conversion is needed in psi: w does not depend on psi.
 
@@ -156,20 +204,31 @@ data. The initial map passes run in the energy state (as now) and a final fill w
 `Boltzmann::InitializeRing` multiplies each of its 16 Gauss terms by |mu_q| |r_q| sqrt(g_yy) and is
 restricted to latitude = mu in K mode. The node weight is written even in rho (e rho^2 psi^8). The
 FamilyBins hemisphere check uses the unweighted band sums. During the initial map passes the energy fill
-goes into v (AdaptMap reads v); u receives only the final K fill, with no BuildMap in between. In K mode
-the pgen runs a state ghost exchange (as Synchronize does) before the first GeometryAndStress, because the
-converter has a spatial stencil. boltzmann_flrw and the non-family (V1-V3) torus initialisers throw in K
+goes into v (AdaptMap reads v); u receives only the final K fill, with no BuildMap in between. The fill also
+writes the exact energy projection on the final map into v and pins it (`PinEnergyState`): the
+problem generator's own consumers (its GeometryAndStress, SetInitialConstraints, the torus audit) read that
+projection, because the converter needs exchanged ghosts of u and MeshRefinement (needed for the exchange
+on a multilevel mesh) is built only after the problem generator. The first RecvState (the driver's
+Synchronize) unpins v, and from then on v is recovered from u. In cartoon mode Driver::Initialize recomputes
+the constraints after Synchronize, so the initial output already reflects the recovered v.
+`InitializeRing` writes the unweighted projection the same way. boltzmann_flrw and the non-family (V1-V3) torus initialisers throw in K
 mode.
 
 ### 2.4 Restart, history, outputs
 
-* `<boltzmann_restart> conserved = energy|angular_momentum`; mismatch aborts; a missing key means energy.
+* `<boltzmann_restart> conserved = angular_momentum`, written only in K mode; a missing key means energy;
+  a mismatch aborts. `boltzmann/conserved` is read without adding a default, so energy-mode parameter dumps
+  (output headers, restart files) are byte for byte those of a build without the option.
 * History in K mode: photon_Jz = copies 2 pi dxi deta sum dx1 dx2 sum_n sign(mu_n) u_n (exact);
   escaped_Jz = the escaped accumulator applied to the K fluxes with each outflow flux multiplied by
   sign(mu_n) of its BAND INDEX (never the mapped mu) (exact); photon_Jext = the same state sum restricted
-  to the cells outside the horizon (exact); photon_E from v; escaped_E = outer K flux divided by the face
+  to the cells outside the horizon (exact); photon_E from v; e_clip_n, e_clip_dE, e_pos_n, e_pos_dE (labels
+  are at most ten characters) = interior phase cells the bound clip and the positivity clamp of the latitude
+  limiter changed at the last recovery, and the photon energy each added (signed, integrated like photon_E);
+  escaped_E = outer K flux divided by the face
   weight |mu|_band |xi|_face (2nd order, documented); metric_work = 0 (no source); the energy budget
-  closes only to truncation in K mode (gate tst/unit/boltzmann/evolution.py check_energy on the mode).
+  closes only to truncation in K mode; tst/unit/boltzmann/evolution.py check_energy(conserved=
+  "angular_momentum") checks photon_Jz + escaped_Jz instead.
   content and min_photon are state (K) quantities; clip/flux/pole/axis columns are K rates and *_src = 0.
 * `boltzmann_bins` writes the state as stored, labelled k_<n> in K mode (f_<n> in energy mode), so the
   output records the mode.
@@ -184,16 +243,106 @@ Exactness: on multilevel meshes both blocks' face fluxes are reconciled by minmo
 on single-level multi-block meshes each block computes shared faces itself, so Q has a round-off random
 walk (~ sqrt(steps * faces) * eps), not a truncation error.
 
+### 2.6 Recovered energy: band count per spatial level
+
+J is exact for any grid, but every energy consumer reads v, and v is only as good as the latitude
+resolution of the beams. Two effects add up when a beam spans one or two bands:
+
+* the recovery itself: inside one band [p, p + 1] (dxi units) the state fixes only <xi_h e>, so the mean
+  energy is undetermined within [R_p / (p + 1), R_p / p] unless neighbouring bands constrain it (the
+  limiter of 2.2 bounds this, it cannot remove it);
+* the transport: numerical latitude diffusion moves k between bands, and k carried toward mu = 0 holds more
+  energy per unit k (1 / |mu|). The energy state has the mirror image (it loses J). With a pure low-order
+  recovery (v0 everywhere, no quartic) the K runs drift as much as with the limited quartic (flat ring,
+  uniform 12 bands: +33 % against +36 %; two-level axis SMR, 6 adaptive bands: +20 % against +37 %), so
+  this part is not a converter error.
+
+Flat ring (id/ring.adm, mu0 = 0.2, half-width 0.1, tlim 6, 4 ranks), photon_E + escaped_E against the
+exact 1e-9 (energy mode is exact), initial / final:
+
+| mesh | bands (adaptive) | K mode, limiter |
+|---|---|---|
+| 24^2 | 5 x 12 | +11.4 % / +62 % |
+| 24^2 | 6 x 12 | +8.4 % / +9.1 % |
+| 48^2 | 6 x 12 | +8.4 % / +26 % |
+| 24^2, axis block refined (SMR) | 6 x 12 | +8.4 % / +37 % |
+| 24^2, axis block refined at t = 1 (AMR) | 6 x 12 | +8.4 % / +36 % |
+| 24^2, outer block refined (SMR) | 6 x 12 | +8.4 % / +13 % |
+| 24^2 | 12 x 24 | +0.27 % / +0.36 % (max 0.45 %) |
+| 24^2 | 24 x 24 | +0.02 % / +0.23 % |
+| 24^2, axis block refined (SMR) | 12 x 24 | +0.27 % / +0.22 % |
+| 48^2 | 12 x 24 | +0.27 % / +0.17 % |
+| 24^2, uniform latitude | 6 x 12 | -15 % / +9.5 % (max 20 %) |
+| 24^2, uniform latitude | 12 x 12 | +8.1 % / +36 % |
+
+Size of the limiter (history e_clip_dE and e_pos_dE over photon_E; signed, + adds energy; maximum of
+|.| over the run with its time, and the value at t = 0 and at the end; same runs, adaptive map, 4 ranks):
+
+| mesh, ring | bands | bound clip: max (t) / t = 0 / end | positivity clamp: max (t) / t = 0 / end |
+|---|---|---|---|
+| 24^2, prograde | 6 x 12 | -1.04 (1.1) / +0.017 / +0.055 | +0.039 (4.0) / +0.034 / +0.028 |
+| 24^2, axis block refined (SMR) | 6 x 12 | -1.98 (0.5) / +0.017 / -0.96 | +0.034 (0) / +0.034 / +0.003 |
+| 24^2, deterministic AMR | 6 x 12 | -1.79 (3.5) / +0.017 / -0.85 | +0.034 (0) / +0.034 / +0.001 |
+| 24^2, both streams (id_both) | 6 x 12 | -0.67 (0.9) / +0.032 / +0.29 | +0.047 (3.1) / +0.014 / +0.019 |
+| 24^2, prograde | 12 x 24 | +0.016 (2.8) / 0 / +0.006 | +0.108 (0) / +0.108 / +0.010 |
+| 48^2, prograde | 12 x 24 | +0.012 (5.1) / 0 / +0.011 | +0.108 (0) / +0.108 / +0.014 |
+| 24^2, both streams | 12 x 24 | +0.010 (2.4) / 0 / +0.003 | +0.079 (0) / +0.079 / +0.006 |
+| 24^2, prograde | 24 x 24 | +0.001 (0.6) / 0 / 0 | +0.004 (0) / +0.004 / +0.001 |
+| 24^2, both streams | 24 x 24 | +0.001 (0.5) / 0 / 0 | +0.003 (0) / +0.003 / +0.001 |
+
+(photon_E + escaped_E for the both-streams runs: 6 x 12 +5.9 % / +5.9 %, 12 x 24 +0.19 % / +0.17 %, 24 x 24
++0.01 % / +0.09 %.) At 6 bands the bound clip removes as much energy as the whole photon_E at times (up to
+twice photon_E with the axis block refined): the unlimited quartic overshoots by a factor of two or three, and
+the recovered energy is set by the limiter's bounds, not by the quartic. At 12 adaptive bands the clip changes
+photon_E by at most 1.6 %, and the positivity clamp dominates: 8-11 % of photon_E at t = 0, falling to about
+1 % by the end. That is normal and not a quality alarm: it counts the negative lobes of the quartic in the
+nearly empty bands next to the beam, clamped to zero, while photon_E itself is accurate to 0.3 % there. Use
+e_clip_dE / photon_E as the resolution monitor: above about 0.1 the beams are not resolved in latitude.
+
+At 6 bands the drift grows with spatial resolution near the axis (more cells where the latitude advection
+rate ~ 1 / rho is large); at 12 adaptive bands it does not. Guidance: K mode needs the adaptive map with at
+least 12 bands per hemisphere for beams of this width (about 2.5 bands across the beam's half-width after the
+map), on every spatial level; uniform bands need more. The constructor warns below nmu_half = 12. The
+energy-mode results at the same grids (photon J drift 2-5 %) are the price on the other side.
+
 ## 3. Cost
 
-Removes the d = 4 flux pass (one of five) and the a[4] characteristic evaluations; adds one quotient
-kernel per stage over (cells + 1 ghost layer) x bins with a 3-point stencil in three directions, and one
-extra state-sized array v. The step bound loses the |a4| term, so the step can only grow.
+Removes the d = 4 flux pass (one of five) and the a[4] characteristic evaluations; the step bound loses the
+|a4| term, so the step can only grow. Adds the recovery (step-1 quotient over cells + 3 radial / 1 z ghost
+layers x bins, step-2 inversions and limiter over cells + 1 ghost layer x bins; about 40 ms at N = 48,
+12 x 24 bins, serial, i.e. about 1.3 FV4 phase-space flux passes). It runs once per step without
+back-reaction (the accepted state; the run-task stages keep the last v because their moments feed nothing),
+on a prescribed or an evolving metric, and ten times per step with back-reaction on an evolving metric
+(2.2). On an evolving metric K mode also skips the retabulation of an unchanged adaptive map that energy mode
+does at every stage (the table does not depend on the metric). Arrays: v, the step-1 quotient P and the
+per-band smooth weight (the last cached until map, metric or mesh change), plus the per-band weight ratio
+table for the adaptive map; `source` and a[4] shrink to one element. Energy mode allocates nothing new and
+does no new work. The limiter tally is reduced into a device View and copied to the host only by RingHistory.
+
+Measured (serial, flat ring, adaptive map, per-step wall time from cycle 2 on, two reps each):
+
+| configuration | energy | K | K / energy |
+|---|---|---|---|
+| N = 48, 12 x 24, prescribed metric | 4.228 / 4.226 s | 3.873 / 3.869 s | -8.5 % |
+| N = 24, 6 x 12, prescribed metric | 0.328 / 0.328 s | 0.304 / 0.304 s | -7.3 % |
+| N = 48, 12 x 24, evolving metric, no back-reaction (8 steps) | 4.563 / 4.558 s | 4.073 / 4.075 s | -10.7 % |
+| N = 48, 12 x 24, evolving metric with back-reaction (8 steps) | 4.559 / 4.552 s | 4.451 / 4.448 s | -2.3 % |
+
+Kernel profile of the back-reacting case (Kokkos-tools timer, 8 steps): the recovery runs 82 times (10 per
+step plus Synchronize and the first stage after the driver's initial ADM conversion), 3.3 s of 33.8 s of
+kernel time; the flux (9.7 s against 11.5 s) and angular characteristics (9.4 s against 10.8 s) savings and
+the skipped map retabulations (68 against 96 calls, 4.4 s against 5.1 s) outweigh it. Before the lazy
+recovery used the metric epoch and the map skip, that case ran 89 recoveries and took 4.61 / 4.59 s per step
+(+1 %), so K mode was cost-neutral there; it is now slightly cheaper. Without back-reaction the recovery runs
+10 times in 8 steps (0.4 s).
 
 ## 4. Tests
 
-1. Flat space, fixed metric, torus ring, single and multi-rank, single level and two levels:
-   |Q(t) - Q(0) + escaped| / Q(0) at round-off for 10^3 steps; energy L1 against the exact straight-ray
+1. Flat space, fixed metric, torus ring, single and multi-rank, single level and two levels (static
+   refinement of the axis block or of an outer block, and deterministic AMR):
+   |Q(t) - Q(0) + escaped| / Q(0) at round-off for 10^3 steps (in the repository:
+   tst/unit/boltzmann/evolution.py `angular_momentum`, both streams on a two-level static mesh, asserts
+   < 1e-13 with more than 10 % of Jz escaped); energy L1 against the exact straight-ray
    reference (flat_reference.py) converges at 4th order before the pole passage, comparable to the energy
    state.
 2. Kerr beam on a fixed curved metric (non-zero redshift): Q exact, energy accurate.

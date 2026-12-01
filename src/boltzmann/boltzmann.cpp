@@ -2,9 +2,11 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <iostream>
 #include <stdexcept>
 #include <string>
 
+#include "boltzmann/angular_momentum.hpp"
 #include "boltzmann/boltzmann.hpp"
 #include "boltzmann/moments.hpp"
 #include "globals.hpp"
@@ -71,6 +73,34 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
   if (theta_latitude && (transport_order != 4 || moment_order != 4))
     throw std::invalid_argument(
         "boltzmann/latitude=theta needs transport_order=4 and moment_order=4");
+  // Read without adding the default, so energy-mode parameter dumps (output headers,
+  // restart files) stay those of a build without the option.
+  const std::string conserved = pin->DoesParameterExist("boltzmann", "conserved")
+                                    ? pin->GetString("boltzmann", "conserved")
+                                    : "energy";
+  if (conserved != "energy" && conserved != "angular_momentum")
+    throw std::invalid_argument("boltzmann/conserved must be energy or angular_momentum");
+  conserve_j = conserved == "angular_momentum";
+  if (conserve_j) {
+    const auto& mesh = pp->pmesh->mesh_size;
+    if (transport_order != 4 || theta_latitude)
+      throw std::invalid_argument(
+          "boltzmann/conserved=angular_momentum needs transport_order=4 and latitude=mu "
+          "or adaptive");
+    if (mesh.x1min != 0 || pp->pmesh->mesh_bcs[BoundaryFace::inner_x1] != BoundaryFlag::axis)
+      throw std::invalid_argument(
+          "boltzmann/conserved=angular_momentum needs an axis inner_x1 boundary at x1min=0");
+    if (nmu_half < 5 || pp->pmesh->mesh_indcs.nx1 < 5)
+      throw std::invalid_argument(
+          "boltzmann/conserved=angular_momentum needs nmu_half >= 5 and five root cells in x1");
+    // The energy every consumer reads is recovered from u; it is accurate only when beams
+    // are resolved in latitude (docs/design/boltzmann_angular_momentum_state.md, 2.6).
+    if (nmu_half < 12 && global_variable::my_rank == 0)
+      std::cout << "### WARNING: boltzmann/conserved=angular_momentum with nmu_half = " << nmu_half
+                << " < 12: the photon energy recovered for the moments, coupling, map and "
+                   "refinement can be off by tens of percent for beams narrower than a few bands"
+                << std::endl;
+  }
   if (!(timestep_floor >= 0 && timestep_floor < 1))
     throw std::invalid_argument("boltzmann/timestep_floor must lie in [0,1)");
   if (timestep_floor > 0 && transport_order != 4)
@@ -101,6 +131,8 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
       throw std::invalid_argument("FV4 refinement needs at least eight cells per block direction");
     for (auto& a : speeds)
       a = DvceArray5D<Real>("boltzmann characteristic", cap, nang, 1, nj, ni);
+    // The angular-momentum state has no redshift source.
+    if (conserve_j) speeds[4] = DvceArray5D<Real>("boltzmann characteristic", 1, 1, 1, 1, 1);
     polar_rules = DvceArray1D<PolarQuadrature>("colatitude integration", nmu);
     auto rules = Kokkos::create_mirror_view(polar_rules);
     for (int k = 0; k < nmu; ++k) rules(k) = MakePolarQuadrature(k, nmu_half, mu_min, dmu);
@@ -132,7 +164,42 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
   moments = DvceArray5D<Real>("boltzmann_moments", cap, 10, 1, nj, ni);
   angular_mu = DvceArray5D<Real>("boltzmann_mu_flux", cap, nang, 1, nj, ni);
   angular_psi = DvceArray5D<Real>("boltzmann_psi_flux", cap, nang, 1, nj, ni);
-  source = DvceArray5D<Real>("boltzmann_redshift", cap, nang, 1, nj, ni);
+  // Zero and never written in the angular-momentum state.
+  source = conserve_j ? DvceArray5D<Real>("boltzmann_redshift", 1, 1, 1, 1, 1)
+                      : DvceArray5D<Real>("boltzmann_redshift", cap, nang, 1, nj, ni);
+  if (conserve_j) {
+    namespace am = angular_momentum;
+    energy_state = DvceArray5D<Real>("boltzmann_energy", cap, nang, 1, nj, ni);
+    limiter_tally =
+        Kokkos::View<angular_momentum::LimiterTally, DevMemSpace>("boltzmann limiter tally");
+    weighted_scratch = DvceArray5D<Real>("boltzmann_weighted_energy", cap, nang, 1, nj, ni);
+    smooth_weight = DvceArray5D<Real>("boltzmann_smooth_weight", cap, nmu, 1, nj, ni);
+    // Weighted inversions: by global radial index (cell centre at (index + 1/2) h on
+    // every level) and offset of the cell in its stencil, and by band position.
+    auto* mesh = pp->pmesh;
+    const int levels = std::max(0, mesh->max_level - mesh->root_level);
+    const int indices = (mesh->mesh_indcs.nx1 << levels) + 1;
+    radial_inverse = DvceArray3D<Real>("boltzmann radial weighted inverse", indices, 5, 5);
+    auto radial = Kokkos::create_mirror_view(radial_inverse);
+    Kokkos::deep_copy(radial, 0.);
+    for (int index = 0; index < indices; ++index)
+      for (int o = 0; o < 5 && o <= index; ++o) {
+        Real c[5];
+        if (!am::WeightedInverse(index, index - o, c))
+          throw std::runtime_error("singular radial weighted inversion");
+        for (int r = 0; r < 5; ++r) radial(index, o, r) = c[r];
+      }
+    Kokkos::deep_copy(radial_inverse, radial);
+    band_inverse = DvceArray2D<Real>("boltzmann band weighted inverse", nmu_half, 5);
+    auto band = Kokkos::create_mirror_view(band_inverse);
+    for (int kh = 0; kh < nmu_half; ++kh) {
+      Real c[5];
+      if (!am::WeightedInverse(kh, am::BandStencilStart(kh, nmu_half), c))
+        throw std::runtime_error("singular band weighted inversion");
+      for (int r = 0; r < 5; ++r) band(kh, r) = c[r];
+    }
+    Kokkos::deep_copy(band_inverse, band);
+  }
   face_geometry = DvceArray4D<FaceGeometry>("boltzmann_face_geometry", cap, 2, nj, ni);
   geometry = DvceArray3D<Geometry>("boltzmann_geometry", cap, nj, ni);
   Kokkos::realloc(flux.x1f, cap, nang, 1, nj, ni);
@@ -205,6 +272,8 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
                                      prior.extent(1), prior.extent(2));
     Kokkos::deep_copy(control_host, prior);
     map_table = DvceArray5D<Real>("latitude map table", cap, map_slot::count * nmu, 1, nj, ni);
+    // xi mean of |mu| / |xi| per band, the angular-momentum weight's smooth factor.
+    if (conserve_j) weight_ratio = DvceArray5D<Real>("latitude weight ratio", cap, nmu, 1, nj, ni);
     sector_table =
         DvceArray5D<Real>("sector map table", cap, sector_slot::count * npsi, 1, nj, ni);
     // Latitude (c, D) then sector (a_r, a_i): values, time rates, d/drho, d/dz.
@@ -297,12 +366,18 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
   }
   if (fixed_metric && speed_cache_valid && stage > 0 && stage < driver->nexp_stages)
     return TaskStatus::complete;
+  // The energy the moments read, recovered only if u, its ghosts, the map or the metric
+  // changed since the last recovery (EnsureEnergyState). Without back-reaction the
+  // moments of the run-task stages feed nothing (outputs, history and refinement read
+  // the accepted ones, and Synchronize calls stage 0), so they keep the last recovered
+  // energy, on a prescribed or an evolving metric.
+  if (backreaction || stage == 0 || accepting_stress) EnsureEnergyState();
   const auto adm = pack->padm->adm;
   const auto b = pack->pmesh->mb_indcs;
   const auto sizes = pack->pmb->mb_size.d_view;
   const auto geo = geometry;
   const auto stress = moments;
-  const auto state = u;
+  const auto state = Energy();
   const auto w = weights;
   const auto source_means = source_moments;
   const bool project = backreaction && source_order == 4;
@@ -527,38 +602,50 @@ void Boltzmann::InitializeRing(ParameterInput* pin) {
   const Real amplitude = pin->GetOrAddReal("problem", "intensity", 0.001);
   if (!(width > 0 && spread > 0 && fabs(tilt) < 1 && amplitude >= 0 && r0 > 0))
     throw std::invalid_argument("invalid ring parameters");
-  const auto state = u;
+  // The ring's latitude nodes lie on the uniform cosine grid.
+  if (conserve_j && adaptive)
+    throw std::invalid_argument("angular-momentum ring data needs boltzmann/latitude=mu");
   const auto sizes = pack->pmb->mb_size.d_view;
   const auto b = pack->pmesh->mb_indcs;
   const auto adm = pack->padm->adm;
   const int numpsi = npsi;
   const Real hm = dmu, hp = dpsi, start = mu_min;
   const bool means = transport_order == 4;
-  par_for(
-      "initialize boltzmann ring", DevExeSpace(), 0, pack->nmb_thispack - 1, 0, nang - 1, b.js,
-      b.je, b.is, b.ie, KOKKOS_LAMBDA(int m, int n, int j, int i) {
-        const auto& sz = sizes(m);
-        Real g[3][3];
-        for (int a = 0; a < 3; ++a)
-          for (int c = 0; c < 3; ++c) g[a][c] = adm.g_dd(m, a, c, 0, j, i);
-        Frame frame{};
-        frame.Set(g);
-        // Fourth-order transport evolves phase-cell means: average the profile
-        // with two Gauss points per dimension instead of sampling the centre.
-        const int nq = means ? 2 : 1;
-        const Real offset = means ? 0.5 / sqrt(3.) : 0;
-        Real sum = 0;
-        for (int q = 0; q < nq * nq * nq * nq; ++q) {
-          const Real r = sz.x1min + (i - b.is + 0.5 + (2 * (q & 1) - 1) * offset) * sz.dx1;
-          const Real z = sz.x2min + (j - b.js + 0.5 + (2 * (q >> 1 & 1) - 1) * offset) * sz.dx2;
-          const Real mu = start + (n / numpsi + 0.5 + (2 * (q >> 2 & 1) - 1) * offset) * hm;
-          const Real psi = (n % numpsi + 0.5 + (2 * (q >> 3 & 1) - 1) * offset) * hp;
-          const Real dot = tilt * mu - sqrt((1 - tilt * tilt) * (1 - mu * mu)) * cos(psi);
-          sum += r * exp(-0.5 * ((r - r0) * (r - r0) + z * z) / (width * width) +
-                         (dot - 1) / (spread * spread));
-        }
-        state(m, n, 0, j, i) = amplitude * frame.volume * sum / (nq * nq * nq * nq);
-      });
+  // The angular-momentum state fills u with the weighted profile and energy_state with
+  // the energy projection, which the problem generator's consumers read (pinned).
+  for (int pass = 0; pass < (conserve_j ? 2 : 1); ++pass) {
+    const auto state = pass == 0 ? u : energy_state;
+    const bool weight = conserve_j && pass == 0;
+    par_for(
+        "initialize boltzmann ring", DevExeSpace(), 0, pack->nmb_thispack - 1, 0, nang - 1, b.js,
+        b.je, b.is, b.ie, KOKKOS_LAMBDA(int m, int n, int j, int i) {
+          const auto& sz = sizes(m);
+          Real g[3][3];
+          for (int a = 0; a < 3; ++a)
+            for (int c = 0; c < 3; ++c) g[a][c] = adm.g_dd(m, a, c, 0, j, i);
+          Frame frame{};
+          frame.Set(g);
+          // Fourth-order transport evolves phase-cell means: average the profile
+          // with two Gauss points per dimension instead of sampling the centre.
+          const int nq = means ? 2 : 1;
+          const Real offset = means ? 0.5 / sqrt(3.) : 0;
+          Real sum = 0;
+          for (int q = 0; q < nq * nq * nq * nq; ++q) {
+            const Real r = sz.x1min + (i - b.is + 0.5 + (2 * (q & 1) - 1) * offset) * sz.dx1;
+            const Real z = sz.x2min + (j - b.js + 0.5 + (2 * (q >> 1 & 1) - 1) * offset) * sz.dx2;
+            const Real mu = start + (n / numpsi + 0.5 + (2 * (q >> 2 & 1) - 1) * offset) * hm;
+            const Real psi = (n % numpsi + 0.5 + (2 * (q >> 3 & 1) - 1) * offset) * hp;
+            const Real dot = tilt * mu - sqrt((1 - tilt * tilt) * (1 - mu * mu)) * cos(psi);
+            // The angular-momentum state carries |p_phi| / eps = |mu| |rho| sqrt(g_yy).
+            const Real factor = weight ? fabs(mu) * fabs(r) * sqrt(g[2][2]) : 1;
+            sum += factor * r *
+                   exp(-0.5 * ((r - r0) * (r - r0) + z * z) / (width * width) +
+                       (dot - 1) / (spread * spread));
+          }
+          state(m, n, 0, j, i) = amplitude * frame.volume * sum / (nq * nq * nq * nq);
+        });
+  }
+  if (conserve_j) PinEnergyState();
 }
 
 void RingHistory(HistoryData* data, Mesh* mesh) {
@@ -598,6 +685,24 @@ void RingHistory(HistoryData* data, Mesh* mesh) {
         local += state(m, n, 0, j, i);
       }, content);
   data->nhist = matter->step_diagnostic ? 47 : 36;
+  if (matter->conserve_j) {
+    // Limiter of the last energy recovery (the accepted state), split into the bound clip
+    // and the positivity clamp: interior phase cells each changed and the photon energy
+    // each added (signed, integrated as photon_E). History labels hold at most ten
+    // characters.
+    matter->EnsureEnergyState();
+    angular_momentum::LimiterTally tally;
+    Kokkos::deep_copy(tally, matter->limiter_tally);
+    const Real mirrored = mesh->mesh_bcs[BoundaryFace::inner_x2] == BoundaryFlag::reflect ? 2 : 1;
+    const char* const names[4] = {"e_clip_n", "e_clip_dE", "e_pos_n", "e_pos_dE"};
+    const Real values[4] = {tally.clip_cells, mirrored * tally.clip_energy, tally.pos_cells,
+                            mirrored * tally.pos_energy};
+    for (int c = 0; c < 4; ++c) {
+      data->label[data->nhist] = names[c];
+      data->hdata[data->nhist] = values[c];
+      ++data->nhist;
+    }
+  }
   if (matter->step_diagnostic) {
     const char* const names[11] = {"step_rho", "step_z", "step_mu", "step_psi", "rate_rho",
                                    "rate_z", "rate_mu", "rate_psi", "rate_src", "map_centre",
@@ -653,6 +758,11 @@ void RingHistory(HistoryData* data, Mesh* mesh) {
   data->label[3] = "escaped_Jz";
   data->label[4] = "metric_work";
   const Real copies = mesh->mesh_bcs[BoundaryFace::inner_x2] == BoundaryFlag::reflect ? 2 : 1;
+  // Angular-momentum state: photon_Jz and photon_Jext are the signed state sums
+  // 2 pi dxi deta sum dx1 dx2 sum_n sign(mu_n) u_n, exact to rounding.
+  const bool exact_j = matter->conserve_j;
+  const int bins = matter->nang, sectors = matter->npsi, hemisphere = matter->nmu_half;
+  const Real start = matter->mu_min, domega = matter->dmu * matter->dpsi;
   for (int k = 0; k < 3; ++k) {
     Real total = 0;
     Kokkos::parallel_reduce(
@@ -680,6 +790,14 @@ void RingHistory(HistoryData* data, Mesh* mesh) {
               }
               if (rad <= horizon) return;
             }
+          }
+          if (exact_j && k > 0) {
+            Real signed_sum = 0;
+            for (int n = 0; n < bins; ++n)
+              signed_sum += angular_momentum::BandSign(n / sectors, hemisphere, start) *
+                            state(m, n, 0, j, i);
+            sum += 2 * M_PI * domega * sz(m).dx1 * sz(m).dx2 * signed_sum;
+            return;
           }
           Real density = k == 0 ? moments(m, 6, 0, j, i) : r * moments(m, 9, 0, j, i);
           sum += 2 * M_PI * r * f.volume * sz(m).dx1 * sz(m).dx2 * density;

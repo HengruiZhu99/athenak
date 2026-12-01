@@ -40,6 +40,9 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
             blocks = pack->nmb_thispack;
   const Real start = mu_min, dm = dmu, dp = dpsi;
   const bool ssp4 = driver->integrator == "ssprk104";
+  // The angular-momentum state has no redshift source: no a[4], no sink share of the
+  // donor budget and four flux passes.
+  const bool sourceless = conserve_j;
   using PhasePolicy = Kokkos::MDRangePolicy<DevExeSpace,
       Kokkos::Rank<4, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>;
   using Location = Kokkos::MaxLoc<Real, std::int64_t>;
@@ -48,7 +51,12 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
   const bool rebuild = !speed_cache_valid;
   const bool bound_step = rebuild ? (stage == 0 || fixed_metric)
                                   : (stage == 0 && timestep_floor > 0);
-  const auto intensity = u;
+  // Occupancy and peak read the energy state; the donor caps below act on the
+  // transported state. The energy only matters through the occupancy threshold, which
+  // exists only with timestep_floor > 0 (otherwise every comparison with threshold = -1
+  // holds for any v >= 0), so the angular-momentum state's energy is recovered only then.
+  if (bound_step && timestep_floor > 0) EnsureEnergyState();
+  const auto intensity = Energy();
   const std::int64_t ni = intensity.extent_int(4), nj = intensity.extent_int(3);
   // The donor caps below keep every Euler stage positive and conservative for
   // any step. The step therefore only has to resolve the bins that carry the
@@ -222,7 +230,7 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
             int c = 0;
             for (int k = 0; k < 4; ++k)
               if (first + k != 0) polar[c++](m, n, 0, j, i) = weights[k];
-            a[4](m, n, 0, j, i) = Characteristics(g, at(centre), psi).redshift;
+            if (!sourceless) a[4](m, n, 0, j, i) = Characteristics(g, at(centre), psi).redshift;
             return;
           }
           a[2](m, n, 0, j, i) =
@@ -254,7 +262,7 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
             c = 0;
             for (int k = 0; k < 4; ++k)
               if (rule.offset + k != 0) lat_source[c++](m, n, 0, j, i) = q_weights[k];
-          } else {
+          } else if (!sourceless) {
             a[4](m, n, 0, j, i) = Characteristics(g, mu, psi).redshift;
           }
         });
@@ -263,7 +271,7 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
     const auto cell_budget = KOKKOS_LAMBDA(int m, int n, int j, int i) {
       PhaseCell p{i, j, n / sectors, n % sectors};
       Real h[4] = {sz(m).dx1, sz(m).dx2, dm, dp};
-      Real total = fabs(p.Read(a[4], m, sectors));
+      Real total = sourceless ? 0 : fabs(p.Read(a[4], m, sectors));
       for (int d = 0; d < 4; ++d) {
         Real right = d == 2 && (p.band + 1) % hemisphere == 0
                          ? 0
@@ -285,7 +293,7 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
           KOKKOS_LAMBDA(int m, int n, int j, int i, Real& largest, Real& sink,
                         Location::value_type& all) {
             const Real total = cell_budget(m, n, j, i);
-            sink = fmax(sink, fabs(a[4](m, n, 0, j, i)));
+            if (!sourceless) sink = fmax(sink, fabs(a[4](m, n, 0, j, i)));
             if (j >= b.js && j <= b.je && i >= b.is && i <= b.ie)
               step_bound(m, n, j, i, total, largest, all);
           },
@@ -373,7 +381,7 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
                                        : p.Shift(q, 1, sectors).Read(a[q], m, sectors);
                 out = (fabs(right) + fabs(p.Read(a[q], m, sectors))) / h[q];
               } else if (q == 4) {
-                out = fabs(p.Read(a[4], m, sectors));
+                out = sourceless ? 0 : fabs(p.Read(a[4], m, sectors));
               } else if (q == 5) {
                 out = mapped ? table(m, p.band, 0, j, i) : start + (p.band + 0.5) * dm;
               } else if (q == 8) {
@@ -392,7 +400,7 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
   speed_cache_valid = fixed_metric;
   const Real euler_dt = pack->pmesh->dt / (ssp4 ? 6 : 1);
   const auto state = u;
-  for (int d = 0; d < (source_free ? 4 : 5); ++d) {
+  for (int d = 0; d < (source_free || sourceless ? 4 : 5); ++d) {
     auto out = d == 0   ? flux.x1f
                : d == 1 ? flux.x2f
                : d == 2 ? angular_mu

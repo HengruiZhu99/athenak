@@ -7,6 +7,7 @@
 
 #include <cstdlib>
 #include <iostream>
+#include <stdexcept>
 
 #include "athena.hpp"
 #include "boltzmann/boltzmann.hpp"
@@ -90,6 +91,10 @@ void ProblemGenerator::BoltzmannPhotons(ParameterInput *pin, const bool restart)
   if (restart) return;
   const auto name = pin->GetString("problem", "pgen_name");
   if (name == "photon_torus") {
+    // The angular-momentum state's energy reads ghosts of u, which cannot be exchanged
+    // here on a multilevel mesh (MeshRefinement is built after the problem generator).
+    // The fill therefore pins the exact energy projection for the consumers below; the
+    // driver's first Synchronize recovers the evolved energy from u.
     InitializePhotonTorus(pack, pin);
     photons->GeometryAndStress(nullptr, 0);
     SetInitialConstraints(pack);
@@ -106,6 +111,9 @@ void ProblemGenerator::BoltzmannPhotons(ParameterInput *pin, const bool restart)
   } else {
     SetFlatSlice(pack, H);
   }
+  if (flrw && photons->conserve_j)
+    throw std::invalid_argument(
+        "boltzmann_flrw writes the energy state (boltzmann/conserved=energy)");
   if (flrw) {
     if (photons->nmu != 2 * photons->nmu_half || !photons->backreaction)
       Kokkos::abort("radiation FLRW requires both hemispheres and backreaction");
@@ -121,6 +129,7 @@ void ProblemGenerator::BoltzmannPhotons(ParameterInput *pin, const bool restart)
   } else {
     photons->InitializeRing(pin);
   }
+  // As for the torus, InitializeRing pins the exact energy projection.
   photons->GeometryAndStress(nullptr, 0);
   SetInitialConstraints(pack);
 }

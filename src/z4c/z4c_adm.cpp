@@ -343,6 +343,7 @@ void FillCellCenteredAdmAdapter(MeshBlockPack *pmbp) {
 }
 
 void Z4c::Z4cToADM(MeshBlockPack *pmbp) {
+  ++pmbp->pz4c->adm_epoch;
   if (pmbp->pz4c->layout.centering == Z4cGridCentering::vertex) {
     Z4cToADMViews<true>(pmbp, pmbp->pz4c->z4c, pmbp->pz4c->adm,
                   pmbp->pz4c->opt.chi_psi_power);

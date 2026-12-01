@@ -159,6 +159,9 @@ class Z4c {
   // existing adm::ADM object remains the cell-centred adapter used by legacy
   // cell consumers.
   DvceArray5D<Real> u_adm_native;
+  // Number of Z4cToADM calls: consumers that cache data derived from the ADM metric
+  // compare it to know whether the metric may have changed.
+  long long adm_epoch = 0;
   // Compact physical-boundary MeshBlock lists used only by the lean native-VC
   // launch geometry.  They contain local MeshBlock indices and are rebuilt
   // whenever AMR installs a new block layout.

@@ -1,4 +1,5 @@
 #include <limits>
+#include "boltzmann/angular_momentum.hpp"
 #include "boltzmann/boltzmann.hpp"
 #include "boltzmann/reconstruction.hpp"
 #include "mesh/mesh.hpp"
@@ -119,6 +120,8 @@ TaskStatus Boltzmann::Fluxes(Driver* driver, int stage) {
 }
 
 TaskStatus Boltzmann::Update(Driver* driver, int stage) {
+  // The state changes below; its energy is recovered again when next read.
+  InvalidateEnergyState();
   const auto sz = pack->pmb->mb_size.d_view;
   const auto b = pack->pmesh->mb_indcs;
   const auto state = u, old = accumulator, fx = flux.x1f, fz = flux.x2f;
@@ -150,6 +153,12 @@ TaskStatus Boltzmann::Update(Driver* driver, int stage) {
   const bool mapped = adaptive;
   const auto table = map_table;
   const Real copies = pack->pmesh->mesh_bcs[BoundaryFace::inner_x2] == BoundaryFlag::reflect ? 2 : 1;
+  // Angular-momentum state: no source; the escaped angular momentum is the outflow of
+  // the state signed by the band's hemisphere (never the mapped mu), so the signed state
+  // sum plus it is constant to rounding. The escaped energy divides each outflow by the
+  // weight |mu| |xi| at the band centre and the face (second order).
+  const bool exact_j = conserve_j;
+  const int hemisphere = nmu_half;
   // Accumulate the three scalar diagnostics in one pass over the same RK state.
   // The rightmost cell index is contiguous in the radiation and flux views.
   using CellPolicy = Kokkos::MDRangePolicy<DevExeSpace,
@@ -160,7 +169,7 @@ TaskStatus Boltzmann::Update(Driver* driver, int stage) {
       CellPolicy({0, 0, b.js, b.is}, {blocks, count, b.je + 1, b.ie + 1}, {1, 1, 4, 32}),
       KOKKOS_LAMBDA(int m, int n, int j, int i, Real& energy, Real& angular, Real& src) {
         const auto& s = sz(m);
-        src += q(m, n, 0, j, i) * s.dx1 * s.dx2;
+        if (!exact_j) src += q(m, n, 0, j, i) * s.dx1 * s.dx2;
         Real fr = 0, ft = 0, fb = 0;
         if (i == b.ie && flags(m, BoundaryFace::outer_x1) == BoundaryFlag::outflow)
           fr = fx(m, n, 0, j, i + 1);
@@ -168,9 +177,20 @@ TaskStatus Boltzmann::Update(Driver* driver, int stage) {
           ft = fz(m, n, 0, j + 1, i);
         if (j == b.js && flags(m, BoundaryFace::inner_x2) == BoundaryFlag::outflow)
           fb = fz(m, n, 0, j, i);
-        energy += fr * s.dx2 + (ft - fb) * s.dx1;
         const Real mu = mapped ? table(m, n / sectors, 0, j, i)
                                : start + (n / sectors + 0.5) * dm;
+        if (exact_j) {
+          if (fr == 0 && ft == 0 && fb == 0) return;
+          const Real sign = angular_momentum::BandSign(n / sectors, hemisphere, start);
+          angular += sign * (fr * s.dx2 + (ft - fb) * s.dx1);
+          const Real a = fabs(mu);
+          if (fr != 0) fr /= a * faces(m, 0, j, i + 1).killing_norm;
+          if (ft != 0) ft /= a * faces(m, 1, j + 1, i).killing_norm;
+          if (fb != 0) fb /= a * faces(m, 1, j, i).killing_norm;
+          energy += fr * s.dx2 + (ft - fb) * s.dx1;
+          return;
+        }
+        energy += fr * s.dx2 + (ft - fb) * s.dx1;
         if (fr != 0) fr *= mu * faces(m, 0, j, i + 1).killing_norm;
         if (ft != 0) ft *= mu * faces(m, 1, j + 1, i).killing_norm;
         if (fb != 0) fb *= mu * faces(m, 1, j, i).killing_norm;
@@ -187,7 +207,8 @@ TaskStatus Boltzmann::Update(Driver* driver, int stage) {
         int band = n / sectors, sector = n % sectors;
         Real mu_right = band + 1 == bands ? 0 : fm(m, n + sectors, 0, j, i);
         Real psi_right = fp(m, band * sectors + (sector + 1) % sectors, 0, j, i);
-        Real rhs = q(m, n, 0, j, i) - (fx(m, n, 0, j, i + 1) - fx(m, n, 0, j, i)) / sz(m).dx1 -
+        Real rhs = (exact_j ? 0 : q(m, n, 0, j, i)) -
+                   (fx(m, n, 0, j, i + 1) - fx(m, n, 0, j, i)) / sz(m).dx1 -
                    (fz(m, n, 0, j + 1, i) - fz(m, n, 0, j, i)) / sz(m).dx2 -
                    (mu_right - fm(m, n, 0, j, i)) / dm - (psi_right - fp(m, n, 0, j, i)) / dp;
         state(m, n, 0, j, i) = g0 * state(m, n, 0, j, i) + g1 * old(m, n, 0, j, i) + dt * rhs;

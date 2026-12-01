@@ -223,6 +223,9 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
     pin->SetInteger("boltzmann_restart","npsi",photons->npsi);
     pin->SetInteger("boltzmann_restart","nmu",photons->nmu);
     pin->SetReal("boltzmann_restart","mu_min",photons->mu_min);
+    // Only the angular-momentum state is marked; a missing entry means energy.
+    if (photons->conserve_j)
+      pin->SetString("boltzmann_restart","conserved","angular_momentum");
     photons->StoreMap(pin);
   }
   if (pz4c != nullptr) {

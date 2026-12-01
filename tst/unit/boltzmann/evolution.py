@@ -25,6 +25,9 @@ def run(executable, ranks, directory, changes, restart=None, binary_dt=None):
     template = (ROOT / "inputs/boltzmann/ring.athinput").read_text()
     for section, values in changes.items():
         block = re.search(rf"(?ms)^<{section}>\n(.*?)(?=^<|\Z)", template)
+        if block is None:  # a section the template lacks
+            template += f"\n<{section}>\n" + "".join(f"{k} = {v}\n" for k, v in values.items())
+            continue
         body = block[1]
         for key, value in values.items():
             pattern = rf"(?m)^{key}\s*=.*$"
@@ -46,8 +49,16 @@ def run(executable, ranks, directory, changes, restart=None, binary_dt=None):
     return np.loadtxt(directory / "ring.user.hst", ndmin=2), result.stdout
 
 
-def check_energy(rows, ranks, phase_cells, log):
+def check_energy(rows, ranks, phase_cells, log, conserved="energy"):
     assert np.all(rows[:, 8] >= 0), np.min(rows[:, 8])
+    if conserved == "angular_momentum":
+        # The energy budget then closes only to truncation (escaped_E is second order,
+        # metric_work is zero); the exact budget is photon_Jz + escaped_Jz (prescribed
+        # axisymmetric metric), constant to rounding on any mesh and rank count.
+        total = rows[:, 3] + rows[:, 5]
+        relative = np.max(abs(total - total[0])) / abs(rows[0, 3])
+        assert relative < 1e-13, relative
+        return relative
     energy = rows[:, 2]
     residual = energy + rows[:, 4] - rows[:, 6] - energy[0]
     # Tree reductions, one RK sum per accepted step, and summation over bins.
@@ -302,6 +313,40 @@ def turning(exe, ranks, root):
     assert np.all(np.diff(np.array(errors), axis=0) < 0), errors
 
 
+def angular_momentum(exe, ranks, root):
+    # boltzmann/conserved=angular_momentum: a broad ring with both streams on a small
+    # two-level static mesh (one refined root block at the axis, which the inward-moving
+    # part crosses), run until a good part of the angular momentum has left through the
+    # outflow faces.
+    changes = {
+        "mesh": {"nx1": 24, "nx2": 24, "x1max": 8.0, "x2min": -4.0, "x2max": 4.0},
+        "meshblock": {"nx1": 12, "nx2": 12},
+        "problem": {"ring_radius": 5, "angular_width": 2.0},
+        "boltzmann": {
+            "conserved": "angular_momentum",
+            "transport_order": 4,
+            "moment_order": 4,
+            "nmu_half": 6,
+            "npsi": 12,
+            "sign": "both",
+            "backreaction": "false",
+            "fixed_metric": "true",
+        },
+        "time": {"integrator": "ssprk104", "tlim": 4},
+        "fastflow": {"num_horizons": 0},
+        "mesh_refinement": {"refinement": "static"},
+        "refined_region1": {"level": 1, "x1min": 0.0, "x1max": 4.0, "x2min": 0.0, "x2max": 4.0},
+        "output1": {"dcycle": 1},
+        "output2": {"dt": 1000},
+    }
+    rows, log = run(exe, ranks, root / "angular-momentum", changes)
+    residual = check_energy(rows, ranks, 0, log, conserved="angular_momentum")
+    escaped = rows[-1, 5] / rows[0, 3]
+    assert escaped > 0.1, escaped
+    print(f"angular-momentum state, two levels, {ranks} ranks: Jz + escaped Jz residual "
+          f"{residual:.3g} with {escaped:.3g} of Jz escaped")
+
+
 def joint_refinement(exe, ranks, root):
     residuals = []
     for zones, nm, ns in [(16, 2, 8), (32, 4, 12), (64, 8, 20)]:
@@ -343,6 +388,7 @@ if __name__ == "__main__":
         restart_amr(str(args.athena.resolve()), args.ranks, root / "coupled-fv4", order=4, backreaction=True)
         expansion(str(args.athena.resolve()), args.ranks, root)
         signs(str(args.athena.resolve()), args.ranks, root)
+        angular_momentum(str(args.athena.resolve()), args.ranks, root)
         if args.joint:
             joint_refinement(str(args.athena.resolve()), args.ranks, root)
         if args.kerr:

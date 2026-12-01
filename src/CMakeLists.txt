@@ -11,6 +11,7 @@ add_executable(
         globals.cpp
         parameter_input.cpp
 
+        boltzmann/angular_momentum.cpp
         boltzmann/boltzmann.cpp
         boltzmann/momentum_map.cpp
         boltzmann/transport_fourth.cpp

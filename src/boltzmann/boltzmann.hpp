@@ -2,6 +2,7 @@
 #define BOLTZMANN_BOLTZMANN_HPP_
 #include <vector>
 
+#include "boltzmann/angular_momentum.hpp"
 #include "boltzmann/geometry.hpp"
 #include "boltzmann/momentum_map.hpp"
 #include "boltzmann/polar_quadrature.hpp"
@@ -48,6 +49,26 @@ class Boltzmann {
   Real mu_min, dmu, dpsi, dtnew;
   bool backreaction, fixed_metric;
   DvceArray5D<Real> u, coarse, moments;
+  // boltzmann/conserved = angular_momentum: u is the phase-cell mean of
+  // k = |mu| |xi| e (angular_momentum.hpp), whose signed sum is the photon angular
+  // momentum. Every energy consumer reads energy_state, recovered from u on the interior
+  // and one ghost layer. The recovery is lazy: EnsureEnergyState() forms it only when u,
+  // its ghosts, the map or the metric changed since the last one (energy_fresh). The
+  // problem generator instead pins the exact energy projection until the first ghost
+  // exchange (PinEnergyState), because MeshRefinement does not exist yet there.
+  bool conserve_j = false;
+  DvceArray5D<Real> energy_state;
+  // Limiter tally of the last recovery (interior phase cells changed, energy added).
+  Kokkos::View<angular_momentum::LimiterTally, DevMemSpace> limiter_tally;
+  // The array that holds the energy state: u, or energy_state with conserve_j.
+  const DvceArray5D<Real>& Energy() const { return conserve_j ? energy_state : u; }
+  void EnsureEnergyState();
+  // Mark the energy stale (u or its ghosts changed); with weight, also the smooth
+  // weight factor (map, metric or mesh changed).
+  void InvalidateEnergyState(bool weight = false);
+  // energy_state holds the exact projection of the initial data; keep it until the
+  // state's ghosts are first exchanged.
+  void PinEnergyState();
   // Per-ordinate angle averages of (1, n_a, n_a n_b), in Tmunu order.
   DvceArray2D<Real> weights;
   Real escaped = 0, escaped_j = 0, work = 0;
@@ -142,6 +163,21 @@ class Boltzmann {
   DvceArray4D<Real> map_fields;
   MeshBoundaryValuesCC* boundary;
   DvceArray5D<Real> accumulator, angular_mu, angular_psi, source;
+  // Angular-momentum state: step-1 quotient <rho xi_h e>, the cell means of the smooth
+  // weight factor per band, and the weighted-inversion coefficients by global radial
+  // index and stencil offset (radial_inverse(index, offset, r)) and by band position
+  // from mu = 0 (band_inverse(kh, r)).
+  DvceArray5D<Real> weighted_scratch, smooth_weight;
+  bool energy_fresh = false, energy_pinned = false, weight_fresh = false;
+  bool accepting_stress = false;  // GeometryAndStress called from AcceptedStress
+  // Z4c::adm_epoch of the metric the smooth weight was formed with (evolving metric).
+  long long metric_epoch = -1;
+  // Adaptive map only: xi mean of |mu| / |xi| per band (filled by BuildMap).
+  DvceArray5D<Real> weight_ratio;
+  // Recover energy_state from u (angular-momentum state only).
+  void FormEnergyState();
+  DvceArray3D<Real> radial_inverse;
+  DvceArray2D<Real> band_inverse;
   DvceFaceFld5D<Real> flux;
   DvceArray3D<Geometry> geometry;
   DvceArray4D<FaceGeometry> face_geometry;

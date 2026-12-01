@@ -689,12 +689,15 @@ BaseTypeOutput::BaseTypeOutput(ParameterInput *pin, Mesh *pm, OutputParameters o
     }
     // Boltzmann phase space. "boltzmann_bins" is the stored state of every ordinate
     // n = band * sectors + sector (the bin's share of the cell content, so dividing by the
-    // bin's mapped solid angle gives its mean intensity). "boltzmann_grid" is the mapped
+    // bin's mapped solid angle gives its mean intensity). With boltzmann/conserved =
+    // angular_momentum the stored state is the bin's |p_phi|-weighted content, labelled
+    // k_<n> instead of f_<n>. "boltzmann_grid" is the mapped
     // lower mu edge of every band and lower psi edge of every sector (adaptive maps only).
     if (variable.compare("boltzmann_bins") == 0) {
       auto *photons = pm->pmb_pack->pboltzmann;
       for (int n = 0; n < photons->nang; ++n)
-        outvars.emplace_back("f_" + std::to_string(n), n, &photons->u);
+        outvars.emplace_back((photons->conserve_j ? "k_" : "f_") + std::to_string(n), n,
+                             &photons->u);
     }
     if (variable.compare("boltzmann_grid") == 0) {
       auto *photons = pm->pmb_pack->pboltzmann;
