@@ -73,6 +73,12 @@ class Boltzmann {
   // Step bound over every bin, and the phase cell (rho,z,mu,psi) that sets it
   // on the owning rank.
   Real dt_all_bins = 0, limiter[4] = {};
+  // Occupied cell setting the step: (rho, z, mu, psi), its rates through the
+  // rho, z, latitude and psi faces and the source, and the map centre and width.
+  bool step_diagnostic = false;
+  Real step_limiter[11] = {};
+  // Largest |a| of the sector map over the cells of this rank.
+  Real sector_peak = 0;
   void Ghosts(bool coarse_only = false);
   void ReflectEquatorialFlux();
   // latitude = adaptive: the bands follow the radiation through a smooth map
@@ -80,6 +86,9 @@ class Boltzmann {
   // entries per (cell, band) at the time of the last BuildMap.
   bool adaptive = false;
   MapShape map_shape{};
+  // longitude = adaptive: the sectors follow the mean in-plane direction of
+  // the radiation as well. Zero coverage keeps them uniform.
+  SectorShape sector_shape{};
   ControlLattice lattice{};
   // Steps over which the map ramps to a newly measured state; the next
   // measurement follows the end of the ramp. Zero freezes the initial map.
@@ -88,6 +97,8 @@ class Boltzmann {
   DvceArray3D<Real> control;
   HostArray3D<Real> control_host;
   DvceArray5D<Real> map_table;
+  // sector_slot::count entries per (cell, sector) at the same time.
+  DvceArray5D<Real> sector_table;
   // Tabulate the map at one time on every cell, ghosts included.
   void BuildMap(Real time);
   // Measure the latitude distribution on the control lattice and ramp to it
@@ -95,7 +106,20 @@ class Boltzmann {
   void AdaptMap(Real time, Real duration);
   // Host: mu at the nmu + 1 band edges of the last tabulated time.
   void MapEdges(Real rho, Real z, std::vector<double>& mu) const;
+  // Host: psi at the npsi + 1 sector edges, increasing over one turn.
+  void SectorEdges(Real rho, Real z, std::vector<double>& psi) const;
   void StoreMap(ParameterInput* pin) const;
+  // Radiation-tracking mesh refinement for <amr_criterion> method = user. A block whose
+  // peak energy density exceeds refine_energy is refined to refine_level, and to the
+  // finest mesh level above refine_energy_deep; it is released below a quarter of the
+  // threshold. Blocks inside the box rho < refine_floor_radius, |z| < half of it keep
+  // refine_floor_level, and one level less per doubling of the box.
+  Real refine_energy = 0, refine_energy_deep = 0, refine_floor_radius = 0;
+  int refine_level = 0, refine_floor_level = 0, refine_deepest = 0;
+  // False when <z4c_amr> also flags blocks: then only it may release a block, and a
+  // block holding radiation or inside the floor is kept regardless.
+  bool refine_alone = true;
+  void FlagRefinement() const;
   void LoadMap(ParameterInput* pin);
 
  private:
@@ -114,8 +138,8 @@ class Boltzmann {
   // Blend of the two control epochs at the last tabulated time and its rate.
   Real map_blend = 1, map_rate = 0;
   bool map_valid = false;
+  bool map_warm = false;  // the table holds a nearby map on this mesh
   DvceArray4D<Real> map_fields;
-  DvceArray2D<Real> sector_weights;
   MeshBoundaryValuesCC* boundary;
   DvceArray5D<Real> accumulator, angular_mu, angular_psi, source;
   DvceFaceFld5D<Real> flux;

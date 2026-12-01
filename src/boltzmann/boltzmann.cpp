@@ -7,7 +7,9 @@
 
 #include "boltzmann/boltzmann.hpp"
 #include "boltzmann/moments.hpp"
+#include "globals.hpp"
 #include "mesh/mesh.hpp"
+#include "mesh/mesh_refinement.hpp"
 #include "outputs/outputs.hpp"
 #include "parameter_input.hpp"
 #include "z4c/tmunu.hpp"
@@ -53,6 +55,7 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
   if (moment_order != 2 && moment_order != 4)
     throw std::invalid_argument("boltzmann/moment_order must be 2 or 4");
   timestep_floor = pin->GetOrAddReal("boltzmann", "timestep_floor", 0.);
+  step_diagnostic = pin->GetOrAddBoolean("boltzmann", "step_diagnostic", false);
   cap_scale = pin->GetOrAddReal("boltzmann", "cap_scale", 1.);
   const auto latitude = pin->GetOrAddString("boltzmann", "latitude", "mu");
   if (latitude != "mu" && latitude != "theta" && latitude != "adaptive")
@@ -141,6 +144,18 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
   boundary = new MeshBoundaryValuesCC(pp, pin, false,
                                       transport_order == 4 && pp->pmesh->multilevel);
   boundary->InitializeBuffers(nang);
+  refine_energy = pin->GetOrAddReal("boltzmann", "refine_energy", 0.);
+  if (refine_energy > 0) {
+    refine_deepest = pin->GetInteger("mesh_refinement", "num_levels") - 1;
+    refine_alone = !pin->DoesParameterExist("z4c_amr", "method");
+    refine_level = pin->GetOrAddInteger("boltzmann", "refine_level", refine_deepest);
+    refine_energy_deep = pin->GetOrAddReal("boltzmann", "refine_energy_deep", refine_energy);
+    refine_floor_level = pin->GetOrAddInteger("boltzmann", "refine_floor_level", 0);
+    refine_floor_radius = pin->GetOrAddReal("boltzmann", "refine_floor_radius", 0.);
+    if (refine_level > refine_deepest || refine_floor_level > refine_deepest ||
+        refine_energy_deep < refine_energy)
+      throw std::invalid_argument("invalid radiation refinement levels or thresholds");
+  }
   if (adaptive) {
     const auto& mesh = pp->pmesh->mesh_size;
     const Real root = (mesh.x1max - mesh.x1min) / pp->pmesh->mesh_indcs.nx1;
@@ -150,8 +165,18 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
     map_shape.coverage = pin->GetOrAddReal("boltzmann", "map_coverage", 3.);
     map_shape.floor = pin->GetOrAddReal("boltzmann", "map_floor", 0.03);
     map_shape.pole = pin->GetOrAddReal("boltzmann", "map_pole", 0.1);
+    map_shape.taper = pin->GetOrAddReal("boltzmann", "map_taper", 0.25);
     map_prior = pin->GetOrAddReal("boltzmann", "map_prior", 1e-6);
     adapt_interval = pin->GetOrAddInteger("boltzmann", "map_interval", 32);
+    const auto longitude = pin->GetOrAddString("boltzmann", "longitude", "uniform");
+    if (longitude != "uniform" && longitude != "adaptive")
+      throw std::invalid_argument("boltzmann/longitude must be uniform or adaptive");
+    sector_shape.coverage =
+        longitude == "adaptive" ? pin->GetOrAddReal("boltzmann", "sector_coverage", 3.) : 0;
+    sector_shape.floor = pin->GetOrAddReal("boltzmann", "sector_floor", 0.05);
+    sector_shape.taper = pin->GetOrAddReal("boltzmann", "sector_taper", 0.5);
+    if (!(sector_shape.coverage >= 0 && sector_shape.floor > 0 && sector_shape.taper >= 0))
+      throw std::invalid_argument("invalid adaptive sector map");
     map_lag = pin->GetOrAddReal("boltzmann", "map_lag", 0.5);
     if (mesh.x1min != 0 || !(spacing > 0) ||
         !(map_shape.concentration >= 0 && map_shape.concentration < 1) ||
@@ -166,36 +191,24 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
     lattice.dz = (mesh.x2max - mesh.x2min) / lattice.nz;
     lattice.z0 = mesh.x2min;
     lattice.reflect = pp->pmesh->mesh_bcs[BoundaryFace::inner_x2] == BoundaryFlag::reflect;
-    control = DvceArray3D<Real>("latitude map control", 6, lattice.nz + 2 * kControlGhost,
-                                lattice.nr + 2 * kControlGhost);
+    control = DvceArray3D<Real>("momentum map control", 2 * kControlFields,
+                                lattice.nz + 2 * kControlGhost, lattice.nr + 2 * kControlGhost);
     // Until radiation is measured the prior alone gives the base grid.
     auto prior = Kokkos::create_mirror_view(control);
     const Real wide = 2 / map_shape.coverage;
-    for (int k = 0; k < 6; ++k)
+    const Real first[kControlFields] = {1, 0.5, 0.25 + wide * wide, 0, 0};
+    for (int k = 0; k < 2 * kControlFields; ++k)
       for (int j = 0; j < prior.extent_int(1); ++j)
-        for (int i = 0; i < prior.extent_int(2); ++i)
-          prior(k, j, i) = k % 3 == 0 ? 1 : k % 3 == 1 ? 0.5 : 0.25 + wide * wide;
+        for (int i = 0; i < prior.extent_int(2); ++i) prior(k, j, i) = first[k % kControlFields];
     Kokkos::deep_copy(control, prior);
-    control_host = HostArray3D<Real>("latitude map control host", 6, prior.extent(1), prior.extent(2));
+    control_host = HostArray3D<Real>("momentum map control host", 2 * kControlFields,
+                                     prior.extent(1), prior.extent(2));
     Kokkos::deep_copy(control_host, prior);
     map_table = DvceArray5D<Real>("latitude map table", cap, map_slot::count * nmu, 1, nj, ni);
-    map_fields = DvceArray4D<Real>("latitude map fields", cap, 8, nj, ni);
-    // Sector means of (1, cos, sin, cos^2, cos sin) and their half-differences.
-    sector_weights = DvceArray2D<Real>("sector weights", npsi, 8);
-    auto sw = Kokkos::create_mirror_view(sector_weights);
-    auto mean = [&](int n, int l) {
-      const Real a = n * dpsi, e = a + dpsi;
-      return l == 0   ? (sin(e) - sin(a)) / dpsi
-             : l == 1 ? (cos(a) - cos(e)) / dpsi
-             : l == 2 ? 0.5 + (sin(2 * e) - sin(2 * a)) / (4 * dpsi)
-                      : (cos(2 * a) - cos(2 * e)) / (4 * dpsi);
-    };
-    for (int n = 0; n < npsi; ++n)
-      for (int l = 0; l < 4; ++l) {
-        sw(n, l) = mean(n, l);
-        sw(n, 4 + l) = 0.5 * (mean((n + 1) % npsi, l) - mean((n + npsi - 1) % npsi, l));
-      }
-    Kokkos::deep_copy(sector_weights, sw);
+    sector_table =
+        DvceArray5D<Real>("sector map table", cap, sector_slot::count * npsi, 1, nj, ni);
+    // Latitude (c, D) then sector (a_r, a_i): values, time rates, d/drho, d/dz.
+    map_fields = DvceArray4D<Real>("momentum map fields", cap, 16, nj, ni);
   }
   weights = DvceArray2D<Real>("boltzmann_weights", nang, 10);
   auto w = Kokkos::create_mirror_view(weights);
@@ -304,7 +317,7 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
   const auto lat = latitude_moments;
   const bool mapped = adaptive;
   const auto table = map_table;
-  const auto sector_means = sector_weights;
+  const auto sector_means = sector_table;
   const int bands = nmu;
   par_for(
       "boltzmann cell moments", DevExeSpace(), 0, last, b.js - 1, b.je + 1, b.is - 1, b.ie + 1,
@@ -352,10 +365,19 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
             const Real slope_psi =
                 0.5 * (state(m, band * sectors + (sector + 1) % sectors, 0, j, i) -
                        state(m, band * sectors + (sector + sectors - 1) % sectors, 0, j, i));
-            const Real c = sector_means(sector, 0), sn = sector_means(sector, 1),
-                       c2 = sector_means(sector, 2), cs = sector_means(sector, 3);
-            const Real dc = sector_means(sector, 4), dsn = sector_means(sector, 5),
-                       dc2 = sector_means(sector, 6), dcs = sector_means(sector, 7);
+            // Eta means of the in-plane direction functions on the sector map
+            // and their half-differences.
+            const int up = (sector + 1) % sectors, down = (sector + sectors - 1) % sectors;
+            auto in_plane = [&](int slot, int k2) {
+              return sector_means(m, slot * sectors + k2, 0, j, i);
+            };
+            auto half = [&](int slot) { return 0.5 * (in_plane(slot, up) - in_plane(slot, down)); };
+            const Real c = in_plane(sector_slot::mean_c, sector),
+                       sn = in_plane(sector_slot::mean_s, sector),
+                       c2 = in_plane(sector_slot::mean_c2, sector),
+                       cs = in_plane(sector_slot::mean_cs, sector);
+            const Real dc = half(sector_slot::mean_c), dsn = half(sector_slot::mean_s),
+                       dc2 = half(sector_slot::mean_c2), dcs = half(sector_slot::mean_cs);
             const Real sec_w[10] = {c2, cs, c, 1 - c2, sn, 1, 1, c, sn, 1};
             const Real sec_d[10] = {dc2, dcs, dc, -dc2, dsn, 0, 0, dc, dsn, 0};
             const Real scale = domega / (12 * g.frame.volume);
@@ -575,7 +597,17 @@ void RingHistory(HistoryData* data, Mesh* mesh) {
       KOKKOS_LAMBDA(int m, int n, int j, int i, Real& local) {
         local += state(m, n, 0, j, i);
       }, content);
-  data->nhist = 36;
+  data->nhist = matter->step_diagnostic ? 47 : 36;
+  if (matter->step_diagnostic) {
+    const char* const names[11] = {"step_rho", "step_z", "step_mu", "step_psi", "rate_rho",
+                                   "rate_z", "rate_mu", "rate_psi", "rate_src", "map_centre",
+                                   "map_width"};
+    for (int k = 0; k < 11; ++k) {
+      data->label[36 + k] = names[k];
+      data->hdata[36 + k] = matter->step_limiter[k];
+      data->reduction[36 + k] = HistoryData::Reduction::max;
+    }
+  }
   const char* const place[5] = {"rho", "z", "mu", "psi", "src"};
   for (int k = 0; k < 5; ++k) {
     data->label[26 + 2 * k] = std::string("pole_") + place[k];
@@ -658,5 +690,45 @@ void RingHistory(HistoryData* data, Mesh* mesh) {
   data->hdata[2] = matter->escaped;
   data->hdata[3] = matter->escaped_j;
   data->hdata[4] = matter->work;
+}
+void Boltzmann::FlagRefinement() const {
+  auto* mesh = pack->pmesh;
+  auto& flags = mesh->pmr->refine_flag;
+  const int nmb = pack->nmb_thispack;
+  const int first = mesh->gids_eachrank[global_variable::my_rank];
+  const auto& b = mesh->mb_indcs;
+  const int is = b.is, ie = b.ie, js = b.js, je = b.je;
+  Kokkos::View<Real*> peak("photon energy peak", nmb);
+  auto energy = moments;
+  Kokkos::parallel_for(
+      "photon energy peak", Kokkos::RangePolicy<DevExeSpace>(0, nmb),
+      KOKKOS_LAMBDA(int m) {
+        Real p = 0;
+        for (int j = js; j <= je; ++j)
+          for (int i = is; i <= ie; ++i) p = fmax(p, energy(m, 6, 0, j, i));
+        peak(m) = p;
+      });
+  auto p = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), peak);
+  auto wanted = [&](Real e) {
+    return e > refine_energy_deep ? refine_deepest : e > refine_energy ? refine_level : 0;
+  };
+  const auto& size = pack->pmb->mb_size.h_view;
+  for (int m = 0; m < nmb; ++m) {
+    const int level = mesh->lloc_eachmb[m + first].level - mesh->root_level;
+    // Nested boxes rho < R, |z| < R / 2: one level coarser per doubling of R.
+    const Real x = fmax(size(m).x1min, 0.), y = fmax(size(m).x2min, fmin(0., size(m).x2max));
+    const Real reach = fmax(x, 2 * fabs(y));
+    int floor = 0;
+    if (refine_floor_radius > 0)
+      for (floor = refine_floor_level; floor > 0 && reach >= ldexp(refine_floor_radius,
+                                                                  refine_floor_level - floor);)
+        --floor;
+    int& flag = flags.h_view(m + first);
+    if (level < std::max(wanted(p(m)), floor)) flag = 1;
+    else if (level <= std::max(wanted(4 * p(m)), floor)) flag = std::max(flag, 0);
+    else if (refine_alone && flag == 0) flag = -1;
+  }
+  flags.template modify<HostMemSpace>();
+  flags.template sync<DevExeSpace>();
 }
 }  // namespace boltzmann

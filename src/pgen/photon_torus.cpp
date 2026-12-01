@@ -159,9 +159,11 @@ double ProfileIntegral(double lo, double hi, double c, double h, int k) {
 
 // Exact bin averages of the family's momentum shape. AthenaK's angular moments
 // (moment_order = 4) then match the elliptic solve's moments to fourth order.
-// `edges` holds the nmu + 1 band edges in mu; empty means the uniform grid.
+// `edges` holds the nmu + 1 band edges in mu and `turns` the npsi + 1 sector
+// edges in psi over one turn; empty means the uniform grid.
 void FamilyBins(const Torus& t, const boltzmann::Boltzmann& p, std::vector<double>& band,
-                std::vector<double>& sector, const std::vector<double>& edges = {}) {
+                std::vector<double>& sector, const std::vector<double>& edges = {},
+                const std::vector<double>& turns = {}) {
   const double total = ProfileIntegral(-1, 1, 0, 1, t.k);
   band.assign(p.nmu, 0);
   sector.assign(p.npsi, 0);
@@ -175,8 +177,12 @@ void FamilyBins(const Torus& t, const boltzmann::Boltzmann& p, std::vector<doubl
     sum_band += band[h];
   }
   for (int n = 0; n < p.npsi; ++n) {
-    sector[n] = ProfileIntegral(n * p.dpsi, (n + 1) * p.dpsi, M_PI, t.dpsi, t.k) /
-                (t.dpsi * total);
+    const double lo = turns.empty() ? n * p.dpsi : turns[n];
+    const double hi = turns.empty() ? lo + p.dpsi : turns[n + 1];
+    // A mapped turn need not start at zero: add the periodic images.
+    for (int image = -1; image <= 1; ++image)
+      sector[n] += ProfileIntegral(lo + 2 * M_PI * image, hi + 2 * M_PI * image, M_PI, t.dpsi,
+                                   t.k) / (t.dpsi * total);
     sum_sector += sector[n];
   }
   if (std::abs(sum_band - 1) > 1e-12 || std::abs(sum_sector - 1) > 1e-12)
@@ -252,7 +258,7 @@ void FillPhotons(const Torus& t, MeshBlockPack* pack) {
                                                     pack->padm->u_adm);
   auto u = create_mirror(photons->u);
   Kokkos::deep_copy(u, 0.);
-  std::vector<double> mass(photons->nang), band, sector, edges;
+  std::vector<double> mass(photons->nang), band, sector, edges, turns;
   if (t.family) FamilyBins(t, *photons, band, sector);
   for (int m = 0; m < pack->nmb_thispack; ++m) {
     for (int j = b.js - 1; j <= b.je + 1; ++j)
@@ -271,7 +277,8 @@ void FillPhotons(const Torus& t, MeshBlockPack* pack) {
             if (t.family) {
               if (photons->adaptive) {
                 photons->MapEdges(rho, z, edges);
-                FamilyBins(t, *photons, band, sector, edges);
+                photons->SectorEdges(rho, z, turns);
+                FamilyBins(t, *photons, band, sector, edges, turns);
               }
               const double scale = e * rho * std::pow(psi4, 1.5) /
                                    (nq * nq * photons->dmu * photons->dpsi);

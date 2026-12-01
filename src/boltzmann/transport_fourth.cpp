@@ -26,6 +26,7 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
   const auto lat_faces = latitude_faces;
   const bool mapped = adaptive;
   const auto table = map_table;
+  const auto in_plane = sector_table;
   const int bands = nmu;
   const bool multilevel = pack->pmesh->multilevel;
   const auto neighbors = pack->pmb->nghbr.d_view;
@@ -163,10 +164,14 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
             if (mapped) {
               // Band-centre direction at the face, from the two cells on each
               // side of it.
-              const int band = n / sectors;
+              const int band = n / sectors, sector = n % sectors;
               mu = (9 * (table(m, band, 0, j, i) + table(m, band, 0, j - dj, i - di)) -
                     table(m, band, 0, j + dj, i + di) -
                     table(m, band, 0, j - 2 * dj, i - 2 * di)) / 16;
+              // The sector centre likewise; slot zero is continuous in space.
+              psi = (9 * (in_plane(m, sector, 0, j, i) + in_plane(m, sector, 0, j - dj, i - di)) -
+                     in_plane(m, sector, 0, j + dj, i + di) -
+                     in_plane(m, sector, 0, j - 2 * dj, i - 2 * di)) / 16;
             }
             Real s = sqrt(fmax(0., 1 - mu * mu)),
                  dir[3] = {s * cos(psi), s * sin(psi), mu};
@@ -186,6 +191,10 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
             using namespace map_slot;  // NOLINT
             const int band = n / sectors;
             auto at = [&](int slot) { return table(m, slot * bands + band, 0, j, i); };
+            auto sector_at = [&](int slot) {
+              return in_plane(m, slot * sectors + n % sectors, 0, j, i);
+            };
+            psi = sector_at(sector_slot::centre);
             // Latitude face: photon rate less the motion of the face itself.
             if (band % hemisphere == 0) {
               a[2](m, n, 0, j, i) = 0;
@@ -194,10 +203,17 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
               a[2](m, n, 0, j, i) = (r.mu - at(edge_dt) - r.speed[0] * at(edge_dr) -
                                      r.speed[1] * at(edge_dz)) / at(edge_jac);
             }
+            // Sector face, at each latitude node of the band: photon rate less
+            // the motion of the face, per unit eta.
+            const Real face = sector_at(sector_slot::edge), slope = sector_at(sector_slot::edge_jac),
+                       moving = sector_at(sector_slot::edge_dt),
+                       along_r = sector_at(sector_slot::edge_dr),
+                       along_z = sector_at(sector_slot::edge_dz);
             Real mean = 0, weights[4]{};
             for (int q = 0; q < 4; ++q) {
+              const Rates r = Characteristics(g, at(node + q), face);
               const Real v = at(weight + q) *
-                             Characteristics(g, at(node + q), n % sectors * dp).psi;
+                             (r.psi - moving - r.speed[0] * along_r - r.speed[1] * along_z) / slope;
               mean += v;
               for (int k = 0; k < 4; ++k) weights[k] += v * at(basis + 4 * q + k);
             }
@@ -309,6 +325,67 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
       limiter[1] = size.x2min + (j - b.js + 0.5) * size.dx2;
       limiter[2] = start + (n / sectors + 0.5) * dm;
       limiter[3] = (n % sectors + 0.5) * dp;
+    }
+  }
+  if (bound_step && step_diagnostic) {
+    // The occupied phase cell that sets the applied bound, its rate through
+    // each pair of faces, and the map parameters there.
+    Location::value_type worst;
+    worst.val = 0;
+    worst.loc = 0;
+    Kokkos::parallel_reduce("FV4 step limiter", PhasePolicy(
+        {0, 0, b.js, b.is}, {blocks, count, b.je + 1, b.ie + 1}, {1, 1, 4, 32}),
+        KOKKOS_LAMBDA(int m, int n, int j, int i, Location::value_type& w) {
+          const Real budget = inv(m, n, 0, j, i);
+          if (!(intensity(m, n, 0, j, i) > threshold) || !(budget > 0)) return;
+          if (1 / budget > w.val) {
+            w.val = 1 / budget;
+            w.loc = ((static_cast<std::int64_t>(m) * count + n) * nj + j) * ni + i;
+          }
+        }, Location(worst));
+    Real global = worst.val;
+#if MPI_PARALLEL_ENABLED
+    MPI_Allreduce(MPI_IN_PLACE, &global, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
+#endif
+    for (auto& value : step_limiter) value = std::numeric_limits<Real>::lowest();
+    if (worst.val == global && global > 0) {
+      std::int64_t index = worst.loc;
+      const int i = index % ni;
+      index /= ni;
+      const int j = index % nj;
+      index /= nj;
+      const int n = index % count, m = index / count;
+      const auto& size = pack->pmb->mb_size.h_view(m);
+      const auto fields = map_fields;
+      step_limiter[0] = size.x1min + (i - b.is + 0.5) * size.dx1;
+      step_limiter[1] = size.x2min + (j - b.js + 0.5) * size.dx2;
+      step_limiter[3] = (n % sectors + 0.5) * dp;
+      for (int q = 0; q < 9; ++q) {
+        Real value = 0;
+        Kokkos::parallel_reduce("FV4 step limiter rates",
+            Kokkos::RangePolicy<DevExeSpace>(0, 1),
+            KOKKOS_LAMBDA(int, Real& out) {
+              PhaseCell p{i, j, n / sectors, n % sectors};
+              const Real h[4] = {sz(m).dx1, sz(m).dx2, dm, dp};
+              if (q < 4) {
+                const Real right = q == 2 && (p.band + 1) % hemisphere == 0
+                                       ? 0
+                                       : p.Shift(q, 1, sectors).Read(a[q], m, sectors);
+                out = (fabs(right) + fabs(p.Read(a[q], m, sectors))) / h[q];
+              } else if (q == 4) {
+                out = fabs(p.Read(a[4], m, sectors));
+              } else if (q == 5) {
+                out = mapped ? table(m, p.band, 0, j, i) : start + (p.band + 0.5) * dm;
+              } else if (q == 8) {
+                out = mapped ? in_plane(m, p.sector, 0, j, i) : (p.sector + 0.5) * dp;
+              } else {
+                out = mapped ? fields(m, q - 6, j, i) : 0;
+              }
+            }, value);
+        if (q == 5) step_limiter[2] = value;
+        else if (q == 8) step_limiter[3] = value;
+        else step_limiter[q < 5 ? 4 + q : 3 + q] = value;
+      }
     }
   }
   if (!stage) return TaskStatus::complete;

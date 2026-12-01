@@ -13,7 +13,8 @@
 //   P'(g) = tanh((g - c + D) / s) - tanh((g - c - D) / s),   s = kappa D,
 //
 // so a fraction w of the bands of a hemisphere lies in the plateau |g - c| < D
-// and the rest stays uniform in g. A wide plateau, D >~ 1, gives the base
+// and the rest stays uniform in g. The fraction w tapers to zero as c
+// approaches the pole g = 1. A wide plateau, D >~ 1, gives the base
 // grid. The centre c and half-width D are C^4 fields of
 // position, quintic B-splines of energy-weighted moments on a coarse control
 // lattice, and move in time along a C^4 ramp between two control states.
@@ -25,6 +26,26 @@
 // keep every stage positive and conservative as before. Because dM/dxi
 // vanishes like sin(theta) at the momentum pole, a smooth distribution on the
 // sphere stays smooth in xi there.
+//
+// The sectors follow the radiation in the same way, psi = S(eta; rho, z, t),
+// uniform in eta. With zeta = exp(i eta) the map is the circle automorphism
+//
+//   exp(i psi) = (zeta + a) / (1 + conj(a) zeta),   |a| < 1,
+//   dpsi/deta = (1 - |a|^2) / |1 + conj(a) zeta|^2,
+//
+// which is periodic, analytic and has a closed inverse. Half of the sectors
+// lie within 2 atan((1 - |a|) / (1 + |a|)) of the direction arg(a), and a = 0
+// is the uniform grid. The complex parameter is set by the energy-weighted
+// mean direction m = <exp(i psi)> on the control lattice,
+//
+//   a = m T / (1 + k sqrt(1 - |m|^2 + e^2)),
+//
+// so a beam of circular width sigma gets half of the sectors within about
+// k sigma of its centre, a broad or two-sided distribution returns the uniform
+// grid, and a stays smooth where m vanishes. The factor T falls to zero as the
+// latitude plateau approaches the momentum pole, where psi is degenerate. The
+// state is the mean of f (dmu/dxi)(dpsi/deta) and the sector face speed is
+//   deta/dt = (dpsi/dt - dS/dt - v . grad S) / (dS/deta).
 #ifndef BOLTZMANN_MOMENTUM_MAP_HPP_
 #define BOLTZMANN_MOMENTUM_MAP_HPP_
 #include <cmath>
@@ -33,7 +54,13 @@
 
 namespace boltzmann {
 struct MapShape {
-  Real concentration, edge, coverage, floor, pole;
+  Real concentration, edge, coverage, floor, pole, taper;
+};
+// Sector map: widths of k sigma about the beam, the floor e on the measured
+// width (radians), and the latitude distance from the pole over which the
+// concentration is released. A zero coverage keeps the sectors uniform.
+struct SectorShape {
+  Real coverage, floor, taper;
 };
 
 // |mu| and d|mu|/dg on the base grid, and its inverse.
@@ -48,14 +75,16 @@ KOKKOS_INLINE_FUNCTION Real MapLatitude(Real mu, Real pole) {
 }
 
 // Control nodes sit at rho = (i + 1/2) dr and z = z0 + (j + 1/2) dz, with five
-// ghost nodes on every side. A control view holds (epoch * 3 + field, j, i)
-// for the fields (energy, energy * g, energy * g^2).
+// ghost nodes on every side. A control view holds
+// (epoch * kControlFields + field, j, i) for the fields
+// (energy, energy * g, energy * g^2, energy * cos psi, energy * sin psi).
 struct ControlLattice {
   int nr, nz;
   Real dr, z0, dz;
   bool reflect;  // the map is even about z0
 };
 constexpr int kControlGhost = 5;
+constexpr int kControlFields = 5;
 
 // Slots of the per-(cell, band) map table.
 namespace map_slot {
@@ -79,6 +108,23 @@ enum : int {
   count
 };
 }  // namespace map_slot
+
+// Slots of the per-(cell, sector) table of the sector map.
+namespace sector_slot {
+enum : int {
+  centre = 0,  // psi at the sector centre, continuous in space (eta + shift)
+  edge,        // psi at the lower eta edge
+  edge_jac,    // dS/deta there
+  edge_dt,     // dS/dt at fixed eta
+  edge_dr,     // dS/drho
+  edge_dz,     // dS/dz
+  mean_c,      // eta means of cos psi, sin psi, cos^2 psi, cos psi sin psi
+  mean_s,
+  mean_c2,
+  mean_cs,
+  count
+};
+}  // namespace sector_slot
 
 // C^4 ramp from 0 to 1 and its derivative.
 KOKKOS_INLINE_FUNCTION Real Ramp(Real t, Real& rate) {
@@ -112,18 +158,17 @@ KOKKOS_INLINE_FUNCTION void SplineWeights(Real u, Real w[6], Real d[6]) {
   d[5] = u4 / 24;
 }
 
-// Plateau centre and half-width with their (rho, z) gradients at one control
-// epoch: p[0] = c, p[1] = D, grad[k][0] = dp[k]/drho, grad[k][1] = dp[k]/dz.
+// The control fields and their (rho, z) derivatives at one epoch. The fields
+// continue across the axis and, on a reflecting mesh, across z0 with their own
+// parity, so ghost cells of any width fold back inside. Positions more than
+// 2.5 control cells outside the other edges take the value there.
 template <class Control>
-KOKKOS_INLINE_FUNCTION void MapParameters(const Control& control, const ControlLattice& lat,
-                                          const MapShape& shape, int epoch, Real x, Real y,
-                                          Real p[2], Real grad[2][2]) {
-  // The map is even about the axis, and about z0 on a reflecting mesh, so
-  // ghost cells of any width fold back inside. Positions more than 2.5 control
-  // cells outside the other edges take the value there.
+KOKKOS_INLINE_FUNCTION void ControlSample(const Control& control, const ControlLattice& lat,
+                                          int epoch, Real x, Real y, Real f[kControlFields],
+                                          Real fr[kControlFields], Real fz[kControlFields]) {
   const Real g = kControlGhost;
-  const Real rho = fabs(x), fold[2] = {x < 0 ? -1. : 1., lat.reflect && y < lat.z0 ? -1. : 1.};
-  const Real z = lat.z0 + fold[1] * (y - lat.z0);
+  const bool across = x < 0, below = lat.reflect && y < lat.z0;
+  const Real rho = fabs(x), z = below ? 2 * lat.z0 - y : y;
   const Real tr = fmin(fmax(rho / lat.dr - 0.5, 2 - g), lat.nr + g - 3) + g;
   const Real tz = fmin(fmax((z - lat.z0) / lat.dz - 0.5, 2 - g), lat.nz + g - 3) + g;
   const int ir = static_cast<int>(fmin(floor(tr), lat.nr + 2 * g - 4));
@@ -131,15 +176,34 @@ KOKKOS_INLINE_FUNCTION void MapParameters(const Control& control, const ControlL
   Real wr[6], dr[6], wz[6], dz[6];
   SplineWeights(tr - ir, wr, dr);
   SplineWeights(tz - iz, wz, dz);
-  Real f[3]{}, fr[3]{}, fz[3]{};
+  for (int k = 0; k < kControlFields; ++k) f[k] = fr[k] = fz[k] = 0;
   for (int b = 0; b < 6; ++b)
     for (int a = 0; a < 6; ++a)
-      for (int k = 0; k < 3; ++k) {
-        const Real value = control(epoch * 3 + k, iz - 2 + b, ir - 2 + a);
+      for (int k = 0; k < kControlFields; ++k) {
+        const Real value = control(epoch * kControlFields + k, iz - 2 + b, ir - 2 + a);
         f[k] += wz[b] * wr[a] * value;
         fr[k] += wz[b] * dr[a] * value / lat.dr;
         fz[k] += dz[b] * wr[a] * value / lat.dz;
       }
+  // Rotation by pi about the axis reverses the radial direction (cos psi) and
+  // reflection in z0 the vertical one (sin psi). A derivative normal to the
+  // fold changes sign once more.
+  for (int k = 0; k < kControlFields; ++k) {
+    const Real pr = across && k == 3 ? -1 : 1, pz = below && k == 4 ? -1 : 1;
+    f[k] *= pr * pz;
+    fr[k] *= pr * pz * (across ? -1 : 1);
+    fz[k] *= pr * pz * (below ? -1 : 1);
+  }
+}
+
+// Plateau centre and half-width with their (rho, z) gradients at one control
+// epoch: p[0] = c, p[1] = D, grad[k][0] = dp[k]/drho, grad[k][1] = dp[k]/dz.
+template <class Control>
+KOKKOS_INLINE_FUNCTION void MapParameters(const Control& control, const ControlLattice& lat,
+                                          const MapShape& shape, int epoch, Real x, Real y,
+                                          Real p[2], Real grad[2][2]) {
+  Real f[kControlFields], fr[kControlFields], fz[kControlFields];
+  ControlSample(control, lat, epoch, x, y, f, fr, fz);
   // The control weights are nonnegative, so the variance is too, up to
   // rounding. No branch depends on its sign: neighbouring blocks evaluate the
   // same point with different rounding and must agree on the map.
@@ -152,8 +216,35 @@ KOKKOS_INLINE_FUNCTION void MapParameters(const Control& control, const ControlL
     const Real g0 = d ? fz[0] : fr[0], g1 = d ? fz[1] : fr[1], g2 = d ? fz[2] : fr[2];
     grad[0][d] = (g1 - mean * g0) / f[0];
     const Real dvar = (g2 - second * g0) / f[0] - 2 * mean * grad[0][d];
-    grad[1][d] = fold[d] * c2 * dvar / (2 * p[1]);
-    grad[0][d] *= fold[d];
+    grad[1][d] = c2 * dvar / (2 * p[1]);
+  }
+}
+
+// Sector-map parameter a = (a[0], a[1]) and its (rho, z) gradients at one
+// control epoch, grad[k][0] = da[k]/drho, grad[k][1] = da[k]/dz.
+template <class Control>
+KOKKOS_INLINE_FUNCTION void SectorParameters(const Control& control, const ControlLattice& lat,
+                                             const SectorShape& shape, int epoch, Real x,
+                                             Real y, Real a[2], Real grad[2][2]) {
+  for (int k = 0; k < 2; ++k) a[k] = grad[k][0] = grad[k][1] = 0;
+  if (!(shape.coverage > 0)) return;
+  Real f[kControlFields], fr[kControlFields], fz[kControlFields];
+  ControlSample(control, lat, epoch, x, y, f, fr, fz);
+  const Real m[2] = {f[3] / f[0], f[4] / f[0]}, centre = f[1] / f[0];
+  const Real width = sqrt(fmax(0., 1 - m[0] * m[0] - m[1] * m[1]) + shape.floor * shape.floor);
+  Real rate = 0;
+  const Real taper = shape.taper > 0 ? Ramp((1 - centre) / shape.taper, rate) : 1;
+  const Real denom = 1 + shape.coverage * width, gain = taper / denom;
+  for (int k = 0; k < 2; ++k) a[k] = m[k] * gain;
+  for (int d = 0; d < 2; ++d) {
+    const Real g0 = d ? fz[0] : fr[0];
+    const Real dm[2] = {((d ? fz[3] : fr[3]) - m[0] * g0) / f[0],
+                        ((d ? fz[4] : fr[4]) - m[1] * g0) / f[0]};
+    const Real dcentre = ((d ? fz[1] : fr[1]) - centre * g0) / f[0];
+    const Real dwidth = -(m[0] * dm[0] + m[1] * dm[1]) / width;
+    const Real dtaper = shape.taper > 0 ? -rate * dcentre / shape.taper : 0;
+    const Real dgain = dtaper / denom - taper * shape.coverage * dwidth / (denom * denom);
+    for (int k = 0; k < 2; ++k) grad[k][d] = dm[k] * gain + m[k] * dgain;
   }
 }
 
@@ -162,23 +253,38 @@ struct MapPoint {
 };
 
 struct MapNorm {
-  Real c, d, s, w, pole, p0, span, p0_c, p0_d, span_c, span_d;
+  Real c, d, s, w, w_c, pole, p0, span, p0_c, p0_d, span_c, span_d;
 
-  KOKKOS_INLINE_FUNCTION static Real LogCosh(Real x) {
-    const Real a = fabs(x);
-    return a + log1p(exp(-2 * a)) - 0.6931471805599453;
+  // tanh(x) and log(cosh(x)) from one exponential.
+  KOKKOS_INLINE_FUNCTION static void Hyperbolic(Real x, Real& tangent, Real& logcosh) {
+    const Real a = fabs(x), e = exp(-2 * a), t = (1 - e) / (1 + e);
+    tangent = x < 0 ? -t : t;
+    logcosh = a + log1p(e) - 0.6931471805599453;
   }
   // P and its derivatives in g, c and D.
   KOKKOS_INLINE_FUNCTION void Profile(Real g, Real& p, Real& pg, Real& pc, Real& pd) const {
     const Real xa = (g - c + d) / s, xb = (g - c - d) / s, kappa = s / d;
-    const Real ta = tanh(xa), tb = tanh(xb), lift = LogCosh(xa) - LogCosh(xb);
+    Real ta, tb, la, lb;
+    Hyperbolic(xa, ta, la);
+    Hyperbolic(xb, tb, lb);
+    const Real lift = la - lb;
     p = s * lift;
     pg = ta - tb;
     pc = -pg;
     pd = kappa * lift + ta + tb - kappa * (xa * ta - xb * tb);
   }
   KOKKOS_INLINE_FUNCTION MapNorm(Real centre, Real half, const MapShape& shape)
-      : c(centre), d(half), s(shape.edge * half), w(shape.concentration), pole(shape.pole) {
+      : c(centre), d(half), s(shape.edge * half), w(shape.concentration), w_c(0),
+        pole(shape.pole) {
+    // Bands concentrated on the momentum pole are thin in colatitude and set
+    // the psi step. The concentrated share falls smoothly to zero as the
+    // plateau centre comes within the taper distance of the pole, where the
+    // base grid, with its pole cap, takes over.
+    if (shape.taper > 0) {
+      Real rate;
+      w *= Ramp((1 - centre) / shape.taper, rate);
+      w_c = -shape.concentration * rate / shape.taper;
+    }
     Real p1, pg, p1_c, p1_d;
     Profile(0, p0, pg, p0_c, p0_d);
     Profile(1, p1, pg, p1_c, p1_d);
@@ -186,29 +292,38 @@ struct MapNorm {
     span_c = p1_c - p0_c;
     span_d = p1_d - p0_d;
   }
-  // The map at xi in [-1,1]; the two hemispheres mirror each other.
-  KOKKOS_INLINE_FUNCTION MapPoint operator()(Real xi) const {
+  // The map at xi in [-1,1]; the two hemispheres mirror each other. A guess
+  // of |mu| from a nearby map, when given, starts the solve next to its root.
+  KOKKOS_INLINE_FUNCTION MapPoint operator()(Real xi, Real guess = -1) const {
     const Real x = fmin(fabs(xi), 1.), sign = xi < 0 ? -1 : 1;
     // Newton on the increasing function F inside a bracket, bisecting
-    // whenever a step leaves it or fails to halve the previous step.
-    Real lo = 0, hi = 1, g = x, p = 0, pg = 0, pc = 0, pd = 0, slope = 1, last = 1;
+    // whenever a step leaves it or fails to halve the previous step. The last
+    // profile is kept once the step is below rounding.
+    Real lo = 0, hi = 1, p = 0, pg = 0, pc = 0, pd = 0, slope = 1, last = 1;
+    Real g = guess >= 0 ? MapLatitude(guess, pole) : x;
+    if (x <= 0) g = 0;
+    if (x >= 1) g = 1;
     for (int it = 0; it < 200; ++it) {
       Profile(g, p, pg, pc, pd);
-      const Real value = (1 - w) * g + w * (p - p0) / span - x;
       slope = (1 - w) + w * pg / span;
+      if (x <= 0 || x >= 1) break;
+      const Real value = (1 - w) * g + w * (p - p0) / span - x;
       if (value > 0) hi = g; else lo = g;
       Real step = -value / slope;
+      if (fabs(value) <= 3e-16 || fabs(step) <= 4e-16) break;
       if (!(g + step > lo && g + step < hi) || fabs(step) > 0.5 * last)
         step = 0.5 * (lo + hi) - g;
       last = fabs(step);
       g += step;
-      if (last <= 2e-16 || hi - lo <= 2e-16) break;
+      if (hi - lo <= 4e-16) {
+        Profile(g, p, pg, pc, pd);
+        slope = (1 - w) + w * pg / span;
+        break;
+      }
     }
-    if (x <= 0) g = 0;
-    if (x >= 1) g = 1;
-    Profile(g, p, pg, pc, pd);
-    slope = (1 - w) + w * pg / span;
-    const Real fc = w * ((pc - p0_c) * span - (p - p0) * span_c) / (span * span);
+    // dF/dc and dF/dD at fixed g; the taper moves the share w with c.
+    const Real shift = w_c * ((p - p0) / span - g);
+    const Real fc = w * ((pc - p0_c) * span - (p - p0) * span_c) / (span * span) + shift;
     const Real fd = w * ((pd - p0_d) * span - (p - p0) * span_d) / (span * span);
     Real dmu;
     const Real latitude = BaseLatitude(g, pole, dmu);
@@ -217,6 +332,29 @@ struct MapNorm {
     out.jac = dmu / slope;
     out.dc = -sign * dmu * fc / slope;
     out.dd = -sign * dmu * fd / slope;
+    return out;
+  }
+};
+
+// The sector map at one position: psi, dS/deta and the derivatives of psi in
+// the two components of a, at fixed eta.
+struct SectorPoint {
+  Real psi, jac, da[2];
+};
+struct SectorMap {
+  Real a[2];
+  KOKKOS_INLINE_FUNCTION SectorPoint operator()(Real eta) const {
+    const Real c = cos(eta), sn = sin(eta);
+    // q = conj(a) zeta; psi - eta = -2 arg(1 + q) lies inside (-pi, pi).
+    const Real qr = a[0] * c + a[1] * sn, qi = a[0] * sn - a[1] * c;
+    const Real norm = (1 + qr) * (1 + qr) + qi * qi;
+    SectorPoint out;
+    out.psi = eta - 2 * atan2(qi, 1 + qr);
+    out.jac = (1 - a[0] * a[0] - a[1] * a[1]) / norm;
+    // zeta / (1 + q) = (ur + i ui).
+    const Real ur = (c * (1 + qr) + sn * qi) / norm, ui = (sn * (1 + qr) - c * qi) / norm;
+    out.da[0] = -2 * ui;
+    out.da[1] = 2 * ur;
     return out;
   }
 };

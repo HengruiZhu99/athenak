@@ -77,6 +77,11 @@ void ProblemGenerator::BoltzmannPhotons(ParameterInput *pin, const bool restart)
   if (!photons) Kokkos::abort("photon problem requires <boltzmann>");
   if (z4c_test::ConfigureDeterministicRefinementSchedule(pin, pmy_mesh_, "boltzmann"))
     user_ref_func = z4c_test::DeterministicRefinementSchedule;
+  else if (pmy_mesh_->adaptive && photons->refine_energy > 0)
+    user_ref_func = [](MeshBlockPack *blocks) {
+      if (!blocks->pboltzmann->refine_alone) blocks->pz4c->pamr->Refine(blocks);
+      blocks->pboltzmann->FlagRefinement();
+    };
   else if (pmy_mesh_->adaptive && pack->pz4c &&
            pin->GetString("problem", "pgen_name") == "photon_torus" &&
            pin->DoesParameterExist("z4c_amr", "method"))

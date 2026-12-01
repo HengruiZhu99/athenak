@@ -22,7 +22,7 @@
 // hydro/MHD hot reductions retain their established fixed width.
 #define NHISTORY_VARIABLES 80
 
-#define NOUTPUT_CHOICES 174
+#define NOUTPUT_CHOICES 176
 // choices for output variables used in <ouput> blocks in input file
 // TO ADD MORE CHOICES:
 //   - add more strings to array below, change NOUTPUT_CHOICES above appropriately
@@ -110,7 +110,10 @@ static const char *var_choice[NOUTPUT_CHOICES] = {
   "z4c_diag",
 
   // Telegrapher damping profile (173)
-  "z4c_telegraph_mu"
+  "z4c_telegraph_mu",
+
+  // Boltzmann phase space (174-175): per-bin state and mapped bin edges
+  "boltzmann_bins", "boltzmann_grid"
 };
 
 

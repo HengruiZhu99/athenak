@@ -27,6 +27,7 @@
 #include "coordinates/adm.hpp"
 #include "z4c/tmunu.hpp"
 #include "boltzmann/boltzmann.hpp"
+#include "boltzmann/momentum_map.hpp"
 #include "z4c/z4c.hpp"
 #include "srcterms/srcterms.hpp"
 #include "srcterms/turb_driver.hpp"
@@ -195,6 +196,12 @@ BaseTypeOutput::BaseTypeOutput(ParameterInput *pin, Mesh *pm, OutputParameters o
        << "Output of particles requested in <output> block '"
        << out_params.block_name << "' but particle object not constructed."
        << std::endl << "Input file is likely missing corresponding block" << std::endl;
+    exit(EXIT_FAILURE);
+  }
+  if ((ivar==174 || ivar==175) && !pm->pmb_pack->pboltzmann) {
+    std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
+       << "Output of Boltzmann bins requested in <output> block '"
+       << out_params.block_name << "' but Boltzmann object not constructed." << std::endl;
     exit(EXIT_FAILURE);
   }
   if ((ivar>=156) && (ivar<173) && (pm->pmb_pack->pz4c == nullptr)) {
@@ -679,6 +686,30 @@ BaseTypeOutput::BaseTypeOutput(ParameterInput *pin, Mesh *pm, OutputParameters o
         auto *stress=photons ? &photons->moments : &pm->pmb_pack->ptmunu->u_tmunu;
         outvars.emplace_back(Tmunu::Tmunu_names[v], v, stress);
       }
+    }
+    // Boltzmann phase space. "boltzmann_bins" is the stored state of every ordinate
+    // n = band * sectors + sector (the bin's share of the cell content, so dividing by the
+    // bin's mapped solid angle gives its mean intensity). "boltzmann_grid" is the mapped
+    // lower mu edge of every band and lower psi edge of every sector (adaptive maps only).
+    if (variable.compare("boltzmann_bins") == 0) {
+      auto *photons = pm->pmb_pack->pboltzmann;
+      for (int n = 0; n < photons->nang; ++n)
+        outvars.emplace_back("f_" + std::to_string(n), n, &photons->u);
+    }
+    if (variable.compare("boltzmann_grid") == 0) {
+      auto *photons = pm->pmb_pack->pboltzmann;
+      if (!photons->adaptive) {
+        std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__ << std::endl
+                  << "boltzmann_grid output needs boltzmann/latitude = adaptive" << std::endl;
+        exit(EXIT_FAILURE);
+      }
+      for (int b = 0; b < photons->nmu; ++b)
+        outvars.emplace_back("mu_edge_" + std::to_string(b),
+                             boltzmann::map_slot::edge * photons->nmu + b, &photons->map_table);
+      for (int s = 0; s < photons->npsi; ++s)
+        outvars.emplace_back("psi_edge_" + std::to_string(s),
+                             boltzmann::sector_slot::edge * photons->npsi + s,
+                             &photons->sector_table);
     }
     // con z4c variables
     for (int v = 0; v < z4c::Z4c::ncon; ++v) {

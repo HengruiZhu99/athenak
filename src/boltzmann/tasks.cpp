@@ -146,6 +146,7 @@ TaskStatus Boltzmann::RecvState(Driver*, int) {
 void Boltzmann::Synchronize(Driver* driver) {
   speed_cache_valid = false;
   map_valid = false;
+  map_warm = false;
   InitRecv(driver, -1);
   SendState(driver, -1);
   Clear(driver, -1);
