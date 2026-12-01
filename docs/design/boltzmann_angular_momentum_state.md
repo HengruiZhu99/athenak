@@ -315,29 +315,30 @@ exact 1e-9 (energy mode is exact), initial / final:
 | 24^2, uniform latitude | 6 x 12 | -15 % / +9.5 % (max 20 %) |
 | 24^2, uniform latitude | 12 x 12 | +8.1 % / +36 % |
 
-Size of the limiter (history e_clip_dE and e_pos_dE over photon_E; signed, + adds energy; maximum of
-|.| over the run with its time, and the value at t = 0 and at the end; same runs, adaptive map, 4 ranks):
+Size of the limiter (history e_clip_dE and e_pos_dE over photon_E, in %; signed, + adds energy; the value
+of largest magnitude with its time, then the value at t = 0 and at the end; adaptive map, 4 ranks, the
+non-negative step-1 quotient of 2.2 and the corrected tally; the first version of this table counted the
+tally with an extra factor rho, about 10 times too large on this ring at rho ~ 10). The last two columns are
+the K-state energy budget at t = 6 (max over t <= 6) and the J budget:
 
-| mesh, ring | bands | bound clip: max (t) / t = 0 / end | positivity clamp: max (t) / t = 0 / end |
-|---|---|---|---|
-| 24^2, prograde | 6 x 12 | -1.04 (1.1) / +0.017 / +0.055 | +0.039 (4.0) / +0.034 / +0.028 |
-| 24^2, axis block refined (SMR) | 6 x 12 | -1.98 (0.5) / +0.017 / -0.96 | +0.034 (0) / +0.034 / +0.003 |
-| 24^2, deterministic AMR | 6 x 12 | -1.79 (3.5) / +0.017 / -0.85 | +0.034 (0) / +0.034 / +0.001 |
-| 24^2, both streams (id_both) | 6 x 12 | -0.67 (0.9) / +0.032 / +0.29 | +0.047 (3.1) / +0.014 / +0.019 |
-| 24^2, prograde | 12 x 24 | +0.016 (2.8) / 0 / +0.006 | +0.108 (0) / +0.108 / +0.010 |
-| 48^2, prograde | 12 x 24 | +0.012 (5.1) / 0 / +0.011 | +0.108 (0) / +0.108 / +0.014 |
-| 24^2, both streams | 12 x 24 | +0.010 (2.4) / 0 / +0.003 | +0.079 (0) / +0.079 / +0.006 |
-| 24^2, prograde | 24 x 24 | +0.001 (0.6) / 0 / 0 | +0.004 (0) / +0.004 / +0.001 |
-| 24^2, both streams | 24 x 24 | +0.001 (0.5) / 0 / 0 | +0.003 (0) / +0.003 / +0.001 |
+| mesh, ring | bands | bound clip | positivity clamp | E budget at t = 6 | max dJ / J |
+|---|---|---|---|---|---|
+| 24^2, prograde | 6 x 12 | -12.9 (0.9) / +0.18 / +4.2 | +0.51 (5.7) / +0.001 / +0.33 | -0.33 % (10.8 %) | 1.0e-15 |
+| 24^2, both streams | 6 x 12 | -9.1 (0.8) / +0.32 / +7.1 | +0.65 (2.3) / +0.001 / +0.30 | -1.24 % (8.4 %) | 6.7e-16 |
+| 24^2, prograde, t <= 12 | 12 x 24 | -0.56 (12) / 0 / -0.56 | +8.3 (12) / +0.14 / +8.3 | +0.13 % (0.20 %) | 1.3e-15 |
+| 24^2, axis block refined (SMR) | 12 x 24 | +0.27 (5.3) / 0 / +0.22 | +0.35 (2.7) / +0.14 / +0.18 | -0.01 % (0.20 %) | 1.6e-15 |
+| 24^2, both streams | 12 x 24 | +0.13 (3.4) / 0 / +0.06 | +0.25 (1.1) / +0.07 / +0.06 | 0.00 % (0.13 %) | 8.9e-16 |
+| 48^2, prograde, t <= 12 | 12 x 24 | +0.56 (8.0) / 0 / -0.02 | +0.37 (1.4) / +0.14 / +0.09 | -0.05 % (0.13 %) | 2.4e-15 |
+| 48^2, dpsi = 20 deg, t <= 12 | 12 x 24 | +0.19 (7.1) / 0 / -0.02 | +0.38 (1.3) / +0.14 / +0.11 | -0.18 % (0.18 %) | 3.6e-15 |
 
-(photon_E + escaped_E for the both-streams runs: 6 x 12 +5.9 % / +5.9 %, 12 x 24 +0.19 % / +0.17 %, 24 x 24
-+0.01 % / +0.09 %.) At 6 bands the bound clip removes as much energy as the whole photon_E at times (up to
-twice photon_E with the axis block refined): the unlimited quartic overshoots by a factor of two or three, and
-the recovered energy is set by the limiter's bounds, not by the quartic. At 12 adaptive bands the clip changes
-photon_E by at most 1.6 %, and the positivity clamp dominates: 8-11 % of photon_E at t = 0, falling to about
-1 % by the end. That is normal and not a quality alarm: it counts the negative lobes of the quartic in the
-nearly empty bands next to the beam, clamped to zero, while photon_E itself is accurate to 0.3 % there. Use
-e_clip_dE / photon_E as the resolution monitor: above about 0.1 the beams are not resolved in latitude.
+At 6 bands the beam is not resolved in latitude: the bound clip removes up to 13 % of photon_E (the
+unlimited quartic overshoots and the recovered energy is set by the limiter's bounds), and the energy
+budget swings by 10 %. At 12 adaptive bands both limiters stay below 0.6 % of photon_E through t = 6 and,
+at N = 48, through the axis passage to t = 12. At N = 24 the clamp grows to 8 % at t = 12 as the ring
+passes the axis (negative lobes of the quartic in the nearly empty bands, clamped to zero); the energy
+budget of that run is +12 % at its maximum (4.1). Before the step-1 clip the clamp was 1.08 % at t = 0
+in every 12 x 24 run, almost all in the mu = 0 band (2.2). Use e_clip_dE / photon_E as the resolution
+monitor: above a few % the beams are not resolved in latitude.
 
 At 6 bands the drift grows with spatial resolution near the axis (more cells where the latitude advection
 rate ~ 1 / rho is large); at 12 adaptive bands it does not. Guidance: K mode needs the adaptive map with at
@@ -388,6 +389,43 @@ recovery used the metric epoch and the map skip, that case ran 89 recoveries and
 2. Kerr beam on a fixed curved metric (non-zero redshift): Q exact, energy accurate.
 3. Regression: conserved = energy reproduces the present results bit for bit.
 4. Restart in K mode reproduces a continuous run bit for bit; a mismatched restart aborts.
-5. Dynamic narrow-beam member (E_gamma = 1, J/M^2 = 1, w = 2.6, dpsi = 10 deg, dmu = mu0/4) on Aurora:
-   photon J drift (energy state lost 2.8–3.2 %), constraints, minimum lapse, step count and time per step
-   against the energy state at equal resolution.
+5. Dynamic narrow-beam member (E_gamma = 1, J/M^2 = 1, w = 2.6, dpsi = 10 deg, dmu = mu0/4): photon J
+   drift (energy state lost 2.8–3.2 %), constraints, minimum lapse, step count and time per step against
+   the energy state at equal resolution.
+
+### 4.1 Results
+
+Local flat ring (fixed Minkowski metric, 12 x 24 adaptive bins, 4 ranks, t = 12; momentum-map-tests/jcons,
+plot_validation.py, figures jcons_budget.png and jcons_convergence.png). Budgets photon + escaped:
+
+| case, N = 48 | J budget, energy state | J budget, K state | E budget, K state (max) |
+|---|---|---|---|
+| prograde ring | 3.0e-3 | 3.6e-15 | 1.15 % |
+| both streams | 1.8e-3 | 4.0e-15 | 0.22 % |
+| dpsi = 20 deg beam | 3.0e-3 | 3.1e-15 | 1.26 % |
+| two-level SMR (axis block) | 2.7e-3 | 8.0e-15 | 0.91 % |
+
+The energy state keeps E to 1e-10 and the K state J to round-off; each loses the other at truncation
+level. K's energy-budget error is 12.4 / 3.40 / 1.15 % at N = 24 / 36 / 48 (third order), the energy
+state's J error 1.35 / 0.40 / 0.30 %. It accumulates where the ring passes the axis (t = 7-11), where the
+latitude rate ~ 1 / rho moves k between bands; it does not change with the step-1 clip (2.2) or with the
+recovery (2.6), so it is a transport error. L1(rho E) against the exact straight-ray solution at t = 12:
+energy 0.160 / 0.113 / 0.100, K 0.254 / 0.160 / 0.118 (N = 24 / 36 / 48); with 12 x 24 bins held fixed both
+are limited by the angular grid at this time (orders 0.4-1.1). Angular sweep at N = 24: nmu_half 6 / 12 / 24
+gives K energy error 46 / 12 / 12 %, energy-state J error 8.7 / 1.4 / 1.2 %.
+
+StellarAI (8 GPUs, gpu-test, Delta psi = 10 deg, J/M^2 = 1 member, adaptive 24 x 48 bins, tlim 40,
+timestep_floor 1e-6):
+
+| state, occupancy | J budget at t = 40 | photon_E / E0 | cycles | wall |
+|---|---|---|---|---|
+| energy, intensity | -2.76 % | 0.832 | 3745 | 560 s |
+| energy, content | -2.76 % | 0.831 | 1865 | 279 s |
+| K, v (first version) | +2.7e-14 | 0.849 | 7556 | 1112 s |
+| K, intensity (u / <w>) | +2.0e-14 | 0.849 | 5678 | 813 s |
+| K, content | +8.7e-15 | 0.849 | 2562 | 368 s |
+
+The cost per cycle is the same (0.14-0.15 s); the step count is the whole difference. occupancy = content
+changes nothing but the step (photon_E, J and the constraints agree with the intensity runs to 3 digits).
+Constraint norms at t = 40 (torus.z4c.user.hst): C-norm2 8.36 (K) against 7.68 (energy), H-norm2 2.17
+against 2.34.
