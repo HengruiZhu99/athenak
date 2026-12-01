@@ -42,8 +42,10 @@ void Boltzmann::EnsureSmoothWeight() {
 // is a ratio of non-negative cell means and does not ring. Written to weighted_scratch
 // (free outside FormEnergyState) on the interior and one ghost layer.
 //
-// With occupancy = content the threshold compares the energy content rho e instead, in
-// either state: rho u / <w> here, rho u in the energy state (its own scratch array).
+// u / <w> approximates the energy-state ordinate e = rho sqrt(gamma) I, which the energy
+// state compares by default. With occupancy = content the threshold compares rho e
+// instead, in either state: rho u / <w> here, rho u in the energy state (its own scratch
+// array); the extra rho discounts the cells next to the axis.
 const DvceArray5D<Real>& Boltzmann::FormOccupancy() {
   const auto b = pack->pmesh->mb_indcs;
   const auto sizes = pack->pmb->mb_size.d_view;
@@ -210,9 +212,9 @@ void Boltzmann::FormEnergyState() {
                                          high, bounded);
         energy(m, n, 0, j, i) = v;
         if (v != high && i >= b.is && i <= b.ie && j >= b.js && j <= b.je) {
-          // Photon energy as RingHistory integrates it: 2 pi dOmega dx1 dx2 rho sum_n v.
-          const Real rho = size.x1min + (i - b.is + 0.5) * size.dx1;
-          const Real scale = two_pi_domega * size.dx1 * size.dx2 * rho;
+          // Photon energy as RingHistory integrates it: 2 pi dOmega dx1 dx2 sum_n v (v, like
+          // the energy-state u, already carries rho sqrt(gamma)).
+          const Real scale = two_pi_domega * size.dx1 * size.dx2;
           if (bounded != high) {
             tally.clip_cells += 1;
             tally.clip_energy += scale * (bounded - high);

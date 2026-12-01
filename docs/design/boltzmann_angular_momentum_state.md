@@ -130,7 +130,17 @@ restart see the same v for the same state.
   step: on the Delta psi = 10 deg, J/M^2 = 1 member (StellarAI, 24 x 48 adaptive bins, t = 40) the K run
   took 7550 steps against 3700 for the energy run at the same cost per step, the occupied limiter sitting
   in the axis cell from t = 10 on while the energy run's stayed 2-5 cells off the axis. A photon there
-  would need J/E ~ rho, far below the ring's. AcceptedStress recovers v before AdaptMap, and RingHistory before it integrates
+  would need J/E ~ rho, far below the ring's. With u / <w> the same K run took 5650 steps (813 s against
+  1112 s; J budget +2.0e-14 at t = 40, photon_E 0.849 against 0.832 for the energy run). u / <w> approximates
+  the energy-state ordinate e = rho sqrt(gamma) I (the energy per coordinate rho-z-Omega cell, already
+  carrying one factor rho), which energy mode compares by default, so the two states test the same
+  quantity; the remaining gap is that u / <w> is only second order and still marks some near-axis bins
+  occupied that the energy state's own e does not. `boltzmann/occupancy = content` (default `intensity`, a
+  historical name for the e test) compares rho e with timestep_floor * its peak instead: rho u / <w> in K
+  mode, rho u in energy mode (its own scratch array). The extra rho discounts the cells next to the axis,
+  where a ring of finite J can hold only numerical diffusion tails; it is a heuristic, not a content test
+  in the strict sense. The option changes the step in both states, so the comparison is made with both
+  states on the same setting. AcceptedStress recovers v before AdaptMap, and RingHistory before it integrates
   photon_E (both normally find it fresh).
 * Count per SSPRK(10,4) step (kernel call counts, N = 48, 12 x 24 bins, 8 steps, see section 3): one
   recovery (AcceptedStress) without back-reaction, on a prescribed or an evolving metric and with either
@@ -153,7 +163,29 @@ second difference,
                BuildMap; uniform: 1) * sqrt(g_yy)_c
     What_cb  = Phat_cb + (delta2_rho Phat + delta2_z Phat)/24             (point-to-mean, 4th order)
     P0       = u / What
-    P        = ( u - sum_{d = rho, z, xi} delta_d What delta_d P0 / 48 ) / What      (= <rho xi_h e>).
+    P        = max( u - sum_{d = rho, z, xi} delta_d What delta_d P0 / 48, 0 ) / What  (= <rho xi_h e>).
+
+P is the mean of a non-negative quantity, so it is kept >= 0. On resolved positive data the correction is
+O(h^2) relative to u and the clip never acts (the converter unit test output is unchanged digit for digit).
+It acts at the mu = 0 band under a sharp adaptive latitude map. There the one-sided xi differences of What
+(2.43, 1.04, 0.72 across bands 0-2 in a ring-beam cell) and of P0 multiply to a correction up to ~1e3 times
+u, whose exact energy content is ~3e-6 of E. That made P(band 0) about -23 % of P(band 1), and the
+latitude quartic turned it into a negative energy lobe that the positivity clamp removed. Measured offline
+on the flat ring at t = 0 (12 x 24 adaptive bins, energy relative to the exact 1e-9; the photon_E column is
+v = max(high, 0)):
+
+| step 1 | negative part of high | photon_E | L1(v - exact) |
+|---|---|---|---|
+| as first coded | -1.08 % | +0.271 % | 0.316 % |
+| P >= 0 (adopted) | -0.14 % | +0.283 % | 0.327 % |
+| xi term dropped at kh = 0 | -0.14 % | +0.281 % | 0.326 % |
+| xi term dropped at kh = 0, 1 | -0.002 % | +0.118 % | 0.370 % |
+| no step-1 correction | -0.003 % | -0.534 % | 0.751 % |
+
+At t = 2 (N = 24) the adopted clip gives -0.17 % against -1.03 %, with the same L1. Dropping the xi term
+outright would lower the mu = 0 band of smooth mapped data to first order, so the clip is used instead.
+The remaining 0.14 % comes from the latitude quartic extrapolating toward xi = 0 from steep bands 1-4,
+which is the positivity clamp's legitimate job.
 
 delta_xi stays inside the hemisphere and is one-sided (2nd order) at its ends; delta_rho at the axis cell
 uses the even ghost copy (What is even, so delta_rho What = O(h^2) there). The product-rule error this leaves

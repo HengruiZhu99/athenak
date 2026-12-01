@@ -82,9 +82,11 @@ class Boltzmann {
   // Bins below this fraction of the peak ordinate do not constrain the step.
   // Zero keeps every phase cell in the bound.
   Real timestep_floor = 0;
-  // What the floor compares (boltzmann/occupancy): the bin's intensity (the mean energy
-  // ordinate, default) or its energy content rho e, which discounts the small-volume cells
-  // next to the axis, where only numerical diffusion tails can sit for a ring of finite J.
+  // What the floor compares (boltzmann/occupancy). "intensity" (default): the energy-state
+  // ordinate e = rho sqrt(gamma) I, the energy per coordinate (rho, z, Omega) cell, which
+  // already carries one factor rho (the name is historical). "content": rho e, one more
+  // factor rho, which discounts the cells next to the axis, where only numerical diffusion
+  // tails can sit for a ring of finite J.
   bool occupancy_content = false;
   DvceArray5D<Real> occupancy_scratch;  // energy mode with occupancy = content
   // Diagnostic: vertex source energy projected by the realizable fallback.

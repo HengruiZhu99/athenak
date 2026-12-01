@@ -70,8 +70,14 @@ KOKKOS_INLINE_FUNCTION Real UpperEnd(Real here, Real next, Real far) {
 // Step 1: the fourth-order cell mean of u / w_hat, i.e. P = <rho xi_h e>, from the cell
 // mean u of w_hat (rho xi_h e) and the cell mean W of w_hat. dw and dp are the undivided
 // differences of W and of P0 = u / W in rho, z and xi.
+// P is the mean of a non-negative quantity, so it is kept >= 0. That never acts on
+// resolved positive data (the correction is O(h^2) relative). It does act at the mu = 0
+// band under a sharp adaptive latitude map: there the one-sided xi differences of W and
+// P0 multiply to a correction that can be ~1e3 u, and the latitude quartic would turn
+// the negative P into a negative energy lobe for the positivity clamp to remove.
 KOKKOS_INLINE_FUNCTION Real SmoothQuotient(Real u, Real W, const Real dw[3], const Real dp[3]) {
-  return (u - (dw[0] * dp[0] + dw[1] * dp[1] + dw[2] * dp[2]) / 48) / W;
+  const Real p = (u - (dw[0] * dp[0] + dw[1] * dp[1] + dw[2] * dp[2]) / 48) / W;
+  return p > 0 ? p : 0;
 }
 
 // Mean of t^p over [a, a + 1].
