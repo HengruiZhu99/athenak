@@ -41,11 +41,28 @@ void Boltzmann::EnsureSmoothWeight() {
 // then sets the step although no photon of that angular momentum can be there. u / <w>
 // is a ratio of non-negative cell means and does not ring. Written to weighted_scratch
 // (free outside FormEnergyState) on the interior and one ghost layer.
+//
+// With occupancy = content the threshold compares the energy content rho e instead, in
+// either state: rho u / <w> here, rho u in the energy state (its own scratch array).
 const DvceArray5D<Real>& Boltzmann::FormOccupancy() {
-  EnsureSmoothWeight();
   const auto b = pack->pmesh->mb_indcs;
   const auto sizes = pack->pmb->mb_size.d_view;
   const auto state = u;
+  const bool content = occupancy_content;
+  if (!conserve_j) {
+    if (occupancy_scratch.size() != u.size())
+      occupancy_scratch = DvceArray5D<Real>("boltzmann_occupancy", u.extent(0), u.extent(1),
+                                            u.extent(2), u.extent(3), u.extent(4));
+    const auto out = occupancy_scratch;
+    par_for(
+        "energy content occupancy", DevExeSpace(), 0, pack->nmb_thispack - 1, 0, nang - 1,
+        b.js - 1, b.je + 1, b.is - 1, b.ie + 1, KOKKOS_LAMBDA(int m, int n, int j, int i) {
+          const Real rho = fabs(sizes(m).x1min + (i - b.is + 0.5) * sizes(m).dx1);
+          out(m, n, 0, j, i) = rho * state(m, n, 0, j, i);
+        });
+    return occupancy_scratch;
+  }
+  EnsureSmoothWeight();
   const auto what = smooth_weight;
   const auto out = weighted_scratch;
   const int sectors = npsi, hemisphere = nmu_half;
@@ -56,8 +73,9 @@ const DvceArray5D<Real>& Boltzmann::FormOccupancy() {
         const int band = n / sectors;
         const int kh = angular_momentum::FromEquator(band, hemisphere, start);
         const Real rho = fabs(sizes(m).x1min + (i - b.is + 0.5) * sizes(m).dx1);
-        const Real weight = what(m, band, 0, j, i) * rho * (kh + 0.5) * dxi;
-        out(m, n, 0, j, i) = weight > 0 ? state(m, n, 0, j, i) / weight : 0;
+        // <w> / rho: the energy content rho e = u / (<w> / rho).
+        const Real weight = what(m, band, 0, j, i) * (content ? 1 : rho) * (kh + 0.5) * dxi;
+        out(m, n, 0, j, i) = weight > 0 && rho > 0 ? state(m, n, 0, j, i) / weight : 0;
       });
   return weighted_scratch;
 }

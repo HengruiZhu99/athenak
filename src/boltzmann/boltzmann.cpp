@@ -101,6 +101,13 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
                    "refinement can be off by tens of percent for beams narrower than a few bands"
                 << std::endl;
   }
+  // Read without adding the default (energy-mode parameter dumps stay unchanged).
+  const std::string occupancy = pin->DoesParameterExist("boltzmann", "occupancy")
+                                    ? pin->GetString("boltzmann", "occupancy")
+                                    : "intensity";
+  if (occupancy != "intensity" && occupancy != "content")
+    throw std::invalid_argument("boltzmann/occupancy must be intensity or content");
+  occupancy_content = occupancy == "content";
   if (!(timestep_floor >= 0 && timestep_floor < 1))
     throw std::invalid_argument("boltzmann/timestep_floor must lie in [0,1)");
   if (timestep_floor > 0 && transport_order != 4)

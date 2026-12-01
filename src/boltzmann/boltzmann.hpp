@@ -65,9 +65,10 @@ class Boltzmann {
   void EnsureEnergyState();
   // Form the smooth weight factor if it is stale (also while the energy is pinned).
   void EnsureSmoothWeight();
-  // Fill weighted_scratch, on the interior and one ghost layer, with the low-order
-  // energy u / <w> that the occupancy threshold of the step bound reads in this state
-  // (FluxesFourth; see FormOccupancy in angular_momentum.cpp). Returns that array.
+  // The quantity the occupancy threshold of the step bound compares, on the interior and
+  // one ghost layer (FluxesFourth; see FormOccupancy in angular_momentum.cpp): in the
+  // angular-momentum state the low-order energy u / <w> (or rho u / <w>), in the energy
+  // state rho u (occupancy = content only). Returns the array it filled.
   const DvceArray5D<Real>& FormOccupancy();
   // Mark the energy stale (u or its ghosts changed); with weight, also the smooth
   // weight factor (map, metric or mesh changed).
@@ -81,6 +82,11 @@ class Boltzmann {
   // Bins below this fraction of the peak ordinate do not constrain the step.
   // Zero keeps every phase cell in the bound.
   Real timestep_floor = 0;
+  // What the floor compares (boltzmann/occupancy): the bin's intensity (the mean energy
+  // ordinate, default) or its energy content rho e, which discounts the small-volume cells
+  // next to the axis, where only numerical diffusion tails can sit for a ring of finite J.
+  bool occupancy_content = false;
+  DvceArray5D<Real> occupancy_scratch;  // energy mode with occupancy = content
   // Diagnostic: vertex source energy projected by the realizable fallback.
   bool source_fallback = true;
   // Angular moments: 2 = bin-mean product, 4 = adds the in-bin covariance.

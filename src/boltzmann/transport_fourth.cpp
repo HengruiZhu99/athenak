@@ -55,9 +55,11 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
   // state. The energy only matters through the occupancy threshold, which exists only
   // with timestep_floor > 0 (otherwise every comparison with threshold = -1 holds for
   // any value >= 0). The angular-momentum state then reads the low-order energy
-  // u / <w> (FormOccupancy), not the recovered fourth-order energy.
+  // u / <w> (FormOccupancy), not the recovered fourth-order energy; with
+  // occupancy = content both states compare the energy content rho e instead.
+  const bool thresholded = bound_step && timestep_floor > 0;
   const auto intensity =
-      conserve_j && bound_step && timestep_floor > 0 ? FormOccupancy() : Energy();
+      thresholded && (conserve_j || occupancy_content) ? FormOccupancy() : Energy();
   const std::int64_t ni = intensity.extent_int(4), nj = intensity.extent_int(3);
   // The donor caps below keep every Euler stage positive and conservative for
   // any step. The step therefore only has to resolve the bins that carry the
