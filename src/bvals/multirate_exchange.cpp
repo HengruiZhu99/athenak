@@ -4,6 +4,9 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <set>
@@ -17,6 +20,44 @@
 namespace bvals::multirate {
 namespace {
 constexpr std::size_t kHeader = 5;
+// Diagnostic packet checksum (ATHENA_MULTIRATE_CHECKSUM=1, or =abort to stop on a
+// mismatch). Planned packets carry no header, so a corrupted or misdelivered packet
+// would otherwise be accepted silently. When enabled, every planned packet gets one
+// trailing scalar holding the wrap-around sum of the 64-bit patterns of its payload,
+// written on the device after the gather and verified after MPI_Test, before Accept.
+// The environment must be the same on all ranks: both sides size packets from it.
+int ChecksumMode() {
+  static const int mode = [] {
+    const char *v = std::getenv("ATHENA_MULTIRATE_CHECKSUM");
+    if (v == nullptr || *v == '\0' || std::string(v) == "0") return 0;
+    return std::string(v) == "abort" ? 2 : 1;
+  }();
+  return mode;
+}
+using ChecksumScalar = Kokkos::View<std::uint64_t, DevMemSpace>;
+static_assert(sizeof(Real) == sizeof(std::uint64_t), "packet checksum assumes 64-bit Real");
+// Sum of the bit patterns of packet(0..n-1), stored as the bit pattern of packet(n).
+void StorePacketChecksum(const DvceArray1D<Real> &packet, std::size_t n,
+                         const ChecksumScalar &scratch) {
+  Kokkos::parallel_reduce("multirate packet checksum", Kokkos::RangePolicy<>(0, n),
+    KOKKOS_LAMBDA(std::size_t i, std::uint64_t &sum) {
+      sum += Kokkos::bit_cast<std::uint64_t>(packet(i));
+    }, scratch);
+  Kokkos::parallel_for("multirate packet checksum store", Kokkos::RangePolicy<>(0, 1),
+    KOKKOS_LAMBDA(int) { packet(n) = Kokkos::bit_cast<Real>(scratch()); });
+}
+// Blocking: returns {recomputed, transmitted} for a received packet of n payload scalars.
+std::pair<std::uint64_t, std::uint64_t> PacketChecksum(const DvceArray1D<Real> &packet,
+                                                       std::size_t n) {
+  std::uint64_t sum = 0;
+  Kokkos::parallel_reduce("multirate packet checksum verify", Kokkos::RangePolicy<>(0, n),
+    KOKKOS_LAMBDA(std::size_t i, std::uint64_t &s) {
+      s += Kokkos::bit_cast<std::uint64_t>(packet(i));
+    }, sum);
+  Real tail = 0;
+  Kokkos::deep_copy(tail, Kokkos::subview(packet, n));
+  return {sum, Kokkos::bit_cast<std::uint64_t>(tail)};
+}
 [[maybe_unused]] int Count(std::size_t n) {
   if (n > static_cast<std::size_t>(std::numeric_limits<int>::max()))
     throw std::overflow_error("multirate transport exceeds MPI count limit");
@@ -295,6 +336,10 @@ struct RecordExchange::Impl {
   };
   struct OpenPacket { Pending send; PacketGather gather; std::size_t written=0; };
   std::map<std::pair<int,int>,OpenPacket> open_packets;
+  // Diagnostic packet checksums (ChecksumMode): one reusable device scalar for the
+  // send-side sum (the queue is in order) and per-rank counters.
+  ChecksumScalar checksum_scratch{"multirate packet checksum"};
+  std::size_t checksum_verified = 0, checksum_mismatches = 0;
   // Neighbor messages have a static layout. The receive budget sets the slab
   // size: the largest packet, or the budget shared by two outstanding receives
   // per peer when that is larger.
@@ -549,6 +594,7 @@ void RecordExchange::CompileReceives(const std::map<RecordKey,std::size_t> &cons
     window.slots.push_back({tag,keys});
     auto& slot=window.slots.back();
     for (const auto& key : keys) slot.scalars+=p.layout.at(key.gid).size()*p.Width(key);
+    if (ChecksumMode()) slot.scalars+=1;  // trailing checksum scalar (diagnostic)
     const int packet_size=Count(slot.scalars);
     int offset=0;
     for (const auto& key : keys) {
@@ -649,7 +695,10 @@ void RecordExchange::Publish(const RecordKey &key, const DvceArray1D<Real> &valu
       packet_size=route->second.packet_size;
     }
     Count(packet_size);
-    const bool shared=packet_size!=size+header;
+    // With the diagnostic checksum a planned packet ends in one extra scalar and always
+    // goes through the gather path, which writes the checksum once the payload is complete.
+    const std::size_t tail = (p.planned && ChecksumMode()) ? 1 : 0;
+    const bool shared=tail || packet_size!=size+header;
     const auto packet_key=std::make_pair(target.rank,pending.tag);
     Impl::OpenPacket* open=nullptr;
     if (shared) {
@@ -670,13 +719,14 @@ void RecordExchange::Publish(const RecordKey &key, const DvceArray1D<Real> &valu
     if (retain_source) {p.pack_sources.push_back(values);retain_source=false;}
     if (shared) {
       open->gather.Append(values.data(),indices.data(),static_cast<int>(offset),Count(size));
-      const bool complete = open->written==packet_size;
+      const bool complete = open->written+tail==packet_size;
       if (complete || open->gather.count==Impl::PacketGather::capacity) {
         open->gather.Launch(open->send.packet,fields);
         open->gather={};
         ++p.stats.pack_kernels;
       }
       if (!complete) continue;
+      if (tail) StorePacketChecksum(open->send.packet,packet_size-tail,p.checksum_scratch);
       pending=std::move(open->send);
       p.open_packets.erase(packet_key);
     } else {
@@ -778,6 +828,22 @@ bool RecordExchange::Poll() {
     if (p.planned) {
       const auto channel=incoming.channel;
       const auto& slot=*incoming.receive_slot;
+      if (ChecksumMode()) {
+        const auto [sum,sent]=PacketChecksum(incoming.packet,slot.scalars-1);
+        ++p.checksum_verified;
+        if (sum!=sent) {
+          ++p.checksum_mismatches;
+          std::fprintf(stderr,"MULTIRATE_CHECKSUM_MISMATCH rank=%d peer=%d tag=%d epoch=%llu "
+                       "scalars=%zu recomputed=%016llx transmitted=%016llx keys=",p.rank,incoming.peer,
+                       incoming.tag,static_cast<unsigned long long>(p.epoch),slot.scalars,
+                       static_cast<unsigned long long>(sum),static_cast<unsigned long long>(sent));
+          for (const auto& key : slot.keys)
+            std::fprintf(stderr,"%d/%u/%d,",key.gid,key.step,key.stage);
+          std::fprintf(stderr,"\n");
+          std::fflush(stderr);
+          if (ChecksumMode()==2) throw std::runtime_error("multirate packet checksum mismatch");
+        }
+      }
       std::size_t offset=0;
       for (const auto& key : slot.keys) {
         const std::size_t size=p.layout.at(key.gid).size()*p.Width(key);
@@ -846,6 +912,11 @@ bool RecordExchange::Finish() {
   // The pools have reached their working size. Free what a predecessor left
   // behind and this layout did not need.
   if (++p.finished_epochs == Impl::stash_trim_epochs) ChunkStash().clear();
+  if (ChecksumMode() && p.checksum_verified && p.epoch%256==0) {
+    std::fprintf(stderr,"MULTIRATE_CHECKSUM rank=%d epoch=%llu verified=%zu mismatches=%zu\n",p.rank,
+                 static_cast<unsigned long long>(p.epoch),p.checksum_verified,p.checksum_mismatches);
+    std::fflush(stderr);
+  }
 #endif
   return true;
 }
