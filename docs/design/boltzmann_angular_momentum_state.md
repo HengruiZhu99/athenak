@@ -646,6 +646,29 @@ are not usable and the late spin is good to a few per cent. Minimum lapse 0.0011
 (maximum 1.35), J budget 2.6e-14. So 0.9 collapses, later than the earlier runs could certify; in the two
 earlier 0.9 runs (eight levels; nine levels without the ring box) both searches failed throughout.
 
+Five more members with the same nine-level, refined-ring deck to t = 100 (jobs 76049-76053; data generated at
+M_ADM = 1.05432-1.05435). J budget round-off (1.4e-14 to 3.0e-14) in all five.
+- 0.88: clean to t = 100 (1179 s). Zero-expansion surface from t = 43.1 (a_h = 0.970, M_h = 1.003, mean radius
+  0.25), inner surface from t = 48.2. Settled: a_h = 0.9333 at t = 99.6 (0.9335 at t = 84), M_h / M_ADM = 0.954,
+  J_h / J_ADM = 0.965. C-norm2 0.017 at the end (maximum 0.25). Its late spin (0.933) is above that of 0.9
+  (0.928): the two differ by less than the few-per-cent accuracy of either.
+- 0.91: surface accepted from t = 54.8 (a_h = 0.748, M_h = 0.862), M_h = 0.999, J_h = 0.688 at t = 65.0, where the
+  run stopped on the spatial-metric assertion. 0.92: accepted from t = 56.3 with M_h = 0.449, a_h = 0.490;
+  M_h = 0.466, a_h = 0.627 at t = 61.9, same stop. In both, C-norm2 was already large before any horizon
+  (1.45 and 12 at t = 44.8; 9 and 18 at the first find), with the maximum at r < 0.5 where the horizon later
+  appears; at the end the maximum is inside the horizon (r = 0.45 against minimum radius 0.61; 0.19 against
+  0.24). 0.9 shows the same pattern at a lower level (1.0 at t = 60, horizon at 63.5, 0.21 at t = 100). These
+  two horizons are not confirmed: they form out of a strongly constraint-violating centre and are unlike their
+  neighbours (M_h = 0.45 against 1.0).
+- 0.94 and 0.96: no horizon. Minimum lapse 0.072 at t = 34.3 and 0.086 at t = 24.0, then back to 0.7 by
+  t = 50: a bounce. C-norm2 reaches 17 (0.94, t = 37) and 16 (0.96, t = 33) during the bounce near r = 0.55 and
+  1e4 later on the axis (z = 3-5), while the mesh grows to 526-637 blocks; 0.94 stopped at t = 82.8 on
+  `max_nmb_per_rank`, 0.96 was cut at t = 68 by the job limit. The bounce is the observed outcome but the
+  post-bounce state is not a solution of the constraints.
+Reading (hypothesis): collapse is certified up to 0.90 with late spin 0.93; between 0.91 and 0.96 the centre is
+under-resolved during the hover at small lapse, and the collapse/bounce boundary in that interval is not
+determined by these runs.
+
 Coarse scan in J/M^2 (K state, weighted flux, occupancy = content, same grid, job 75268). Horizon first found /
 horizon mass, spin at the last find / end of run: 0.5: t = 17.9 / 0.996, 0.559 / metric assert at 24.0; 0.6:
 18.7 / 0.996, 0.675 / assert at 25.5; 0.7: 20.7 / 1.002, 0.796 / assert at 29.0; 0.8: 28.9 / 1.014, 0.924 /
