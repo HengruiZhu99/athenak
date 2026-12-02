@@ -625,7 +625,16 @@ Maximum |dJ / J| <= 1e-14 in all, no NaN.
 0.0057 at 58.3, 0.008 at 70); J budget 1.1e-14. The finder never accepts a surface: from t = 49 its trial
 surface has residual 6e-4 to 1e-2, mass 0.97-1.03 and spin 0.82-1.00, rejected as `pointwise_expansion` or
 `iteration_limit`. Off-axis C-norm2 grows from 5 at t = 48 to 49 at t = 70. So 0.9 collapses at this
-resolution, to a near-extremal configuration the finder cannot certify, and its endpoint is not clean. The asserts are after the horizon forms (accepted, see above).
+resolution, to a near-extremal configuration the finder cannot certify, and its endpoint is not clean.
+The candidate's coordinate radius is 0.27 mean / 0.20 minimum at t = 48 and 0.19 / 0.10 at t = 66 (dx = 0.0625;
+the accepted 0.8 horizon has 0.39-0.43 / 0.29-0.32). With a ninth level (chi 0.002, job 75576, 4381 cycles,
+755 s, level 8 from t = 12.0): still no accepted surface to t = 70. The constraints are clean (C-norm2 0.46 at
+t = 70, maximum 1.5; off-axis 0.4-1.3 for t = 40-70), J budget 1.6e-14, minimum lapse 0.028 at t = 40, 0.043 at
+44, 0.0083 at 70 and still falling. From t = 49 the fit converges (residual 4e-4 to 7e-4) to a smaller surface,
+mean radius 0.18 -> 0.15, minimum 0.11 -> 0.09 (3 cells of 0.03125), mass 0.99 -> 1.06, J / M^2 0.955 -> 0.993,
+rejected as `pointwise_expansion` (24), `iteration_limit` (22) or `ingoing_expansion` (9). The surface shrank with
+the cell, so resolution alone does not make it certifiable: 0.9 collapses towards an object within 1-5 % of
+extremal, where the inner target surface the finder fits (expansion -0.006 / r) is nearly degenerate. The asserts are after the horizon forms (accepted, see above).
 
 Resolution at J/M^2 = 1 (t = 40; root cells 24 / 36 / 48 at 24 x 48 bins, and 36 cells at 36 x 72 bins):
 
