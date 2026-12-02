@@ -155,7 +155,20 @@ class Boltzmann {
   // False when <z4c_amr> also flags blocks: then only it may release a block, and a
   // block holding radiation or inside the floor is kept regardless.
   bool refine_alone = true;
+  // Truncation criterion (refine_error > 0, off by default): the fourth-order derivative
+  // error of the photon energy density in rho and z (z4c::ChiDerivativeTruncationError),
+  // in units of the global peak density and of the length refine_error_length. A block is
+  // refined up to refine_error_level while its largest error exceeds refine_error, and
+  // released below refine_error_release times it. Stencils whose samples all lie below
+  // refine_error_floor of the peak are skipped. With refine_axis_uniform the axis blocks
+  // holding more than refine_axis_floor of the peak share one level.
+  Real refine_error = 0, refine_error_length = 1, refine_error_release = 0;
+  Real refine_error_floor = 0.01, refine_axis_floor = 0.01;
+  int refine_error_level = 0;
+  bool refine_axis_uniform = true, refine_report = false;
   void FlagRefinement() const;
+  void FlagEnergy() const;
+  void FlagTruncation() const;
   void LoadMap(ParameterInput* pin);
   // Recover energy_state from u, and form the smooth weight factor (angular-momentum
   // state only). Public because they hold extended device lambdas, which nvcc rejects

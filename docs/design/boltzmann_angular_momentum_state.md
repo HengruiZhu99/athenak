@@ -434,6 +434,45 @@ boundaries (both still act on k). Unit test (tst/unit/boltzmann/angular_momentum
 reproduce t_f q(t_f) for every quartic q on faces 1-256, both sides, to 1.2e-14, and approach the plain
 weights at the rate above. Results in 4.1; cost in 3.
 
+### 2.8 Mesh refinement criteria
+
+Regridding acts on u (k in the K state) with the flux-form operators: restriction is the mean of the four
+children, prolongation (`ProlongOrdinatesFourth`) adds deviations that sum to zero, scaled by one common
+factor where a child would go negative. Both keep sum u, so J is exact through a regrid in the K state as
+long as the parent mean is not negative. Verified on the flat ring (4 -> 28 blocks, two refinements,
+`momentum-map-tests/jcons/amr_flat.in`): J + escaped J constant to 1e-16 of J.
+
+`photon_torus` runs take their flags from `<amr_criterion> method = user`:
+
+* `<z4c_amr> method = chi_truncation` alone when no photon threshold is set;
+* with `boltzmann/refine_energy > 0` the peak-energy flag (`FlagEnergy`): a block is raised to
+  `refine_level` (or the finest level above `refine_energy_deep`) by its peak energy density alone, however
+  smooth the radiation is;
+* with `boltzmann/refine_error > 0` the truncation flag (`FlagTruncation`, new, off by default). The
+  sensor is the one chi uses (`z4c::ChiDerivativeTruncationError`: seven-point estimates of the D5 and D6
+  terms of fourth-order differences, made dimensionless by a fixed length), applied in rho and in z to the
+  Eulerian photon energy density (moment 6, regular on the axis) of the active cells, in units of the
+  global peak density and of `refine_error_length`. Stencils whose seven samples all lie below
+  `refine_error_floor` (default 0.01) of the peak are skipped, so tails never flag. A block is refined
+  while its largest error exceeds `refine_error` and its level is below `refine_error_level` (default: the
+  finest), which is the cap that keeps the radiation from being refined as far as the metric. The
+  threshold scales as (`refine_error_reference_nx1` / nx1)^4 like `chi_error_reference_nx1`.
+
+The flags combine as: refine if either sensor asks; a block is released only if the metric sensor asks
+for it and the photon error is below `refine_error` times min(`refine_error_derefine_factor`,
+`refine_error_parent_derefine_factor` / 16) (defaults 0.25, 0.25: 1 / 64, the parent of a smooth
+fourth-order field has 16 times the error). Without `<z4c_amr>` the photon flag releases on its own.
+
+Axis rule (`refine_axis_uniform`, default true with `refine_error`): the weighted flux of 2.7 does not
+cover the prolongation at level boundaries, so the blocks touching the axis whose peak density exceeds
+`refine_axis_floor` (default `refine_error_floor`) of the global peak follow the finest of them, one level
+per regrid, and are released only when all of the finest ask for it. `refine_report = true` prints, at
+each check, the peak and per level the largest error and the number of blocks / asking / kept
+(`PHOTON_REFINE`). Parameters are read only when `refine_error` is present in the deck. Why this sensor and
+not the alternatives: the recovery limiters (K state only) measure the angular and axis resolution of the
+recovery, not the spatial truncation, and |grad E| h / E is first order, so it keeps asking on a ring
+edge that is already resolved to fourth order. Results in 4.1.
+
 ## 3. Cost
 
 Removes the d = 4 flux pass (one of five) and the a[4] characteristic evaluations; the step bound loses the

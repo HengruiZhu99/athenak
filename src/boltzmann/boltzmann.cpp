@@ -5,6 +5,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "boltzmann/angular_momentum.hpp"
 #include "boltzmann/boltzmann.hpp"
@@ -14,6 +15,7 @@
 #include "mesh/mesh_refinement.hpp"
 #include "outputs/outputs.hpp"
 #include "parameter_input.hpp"
+#include "z4c/chi_truncation_sensor.hpp"
 #include "z4c/tmunu.hpp"
 #include "z4c/z4c.hpp"
 #include "z4c/z4c_vertex_topology.hpp"
@@ -273,6 +275,35 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
     if (refine_level > refine_deepest || refine_floor_level > refine_deepest ||
         refine_energy_deep < refine_energy)
       throw std::invalid_argument("invalid radiation refinement levels or thresholds");
+  }
+  // Read only when present, so decks without it keep their parameter dump.
+  if (pin->DoesParameterExist("boltzmann", "refine_error"))
+    refine_error = pin->GetReal("boltzmann", "refine_error");
+  if (refine_error > 0) {
+    const int deepest = pin->GetInteger("mesh_refinement", "num_levels") - 1;
+    refine_alone = !pin->DoesParameterExist("z4c_amr", "method");
+    refine_error_level = pin->GetOrAddInteger("boltzmann", "refine_error_level", deepest);
+    refine_error_length = pin->GetOrAddReal("boltzmann", "refine_error_length", 1.);
+    refine_error_floor = pin->GetOrAddReal("boltzmann", "refine_error_floor", 0.01);
+    refine_axis_uniform = pin->GetOrAddBoolean("boltzmann", "refine_axis_uniform", true);
+    refine_axis_floor =
+        pin->GetOrAddReal("boltzmann", "refine_axis_floor", refine_error_floor);
+    refine_report = pin->GetOrAddBoolean("boltzmann", "refine_report", false);
+    const int current = pin->GetInteger("mesh", "nx1");
+    const int reference =
+        pin->GetOrAddInteger("boltzmann", "refine_error_reference_nx1", current);
+    // A smooth fourth-order error grows by 16 on coarsening: release a block only if its
+    // parent would stay below the threshold with the same margin (as chi_truncation).
+    refine_error_release = z4c::ChiErrorDerefineFactor(
+        pin->GetOrAddReal("boltzmann", "refine_error_derefine_factor", 0.25),
+        pin->GetOrAddReal("boltzmann", "refine_error_parent_derefine_factor", 0.25));
+    if (reference <= 0 || refine_error_level > deepest || refine_error_level < 0 ||
+        !(refine_error_length > 0) || !(refine_error_release > 0) ||
+        !(refine_error_release < 1) || !(refine_error_floor >= 0) ||
+        !(refine_axis_floor >= 0) || transport_order != 4 || b.nx1 < 7 || b.nx2 < 7)
+      throw std::invalid_argument("invalid photon truncation refinement parameters");
+    refine_error =
+        z4c::ResolutionScaledChiErrorThreshold(refine_error, reference, current);
   }
   if (adaptive) {
     const auto& mesh = pp->pmesh->mesh_size;
@@ -861,6 +892,10 @@ void RingHistory(HistoryData* data, Mesh* mesh) {
   data->hdata[4] = matter->work;
 }
 void Boltzmann::FlagRefinement() const {
+  if (refine_energy > 0) FlagEnergy();
+  if (refine_error > 0) FlagTruncation();
+}
+void Boltzmann::FlagEnergy() const {
   auto* mesh = pack->pmesh;
   auto& flags = mesh->pmr->refine_flag;
   const int nmb = pack->nmb_thispack;
@@ -896,6 +931,124 @@ void Boltzmann::FlagRefinement() const {
     if (level < std::max(wanted(p(m)), floor)) flag = 1;
     else if (level <= std::max(wanted(4 * p(m)), floor)) flag = std::max(flag, 0);
     else if (refine_alone && flag == 0) flag = -1;
+  }
+  flags.template modify<HostMemSpace>();
+  flags.template sync<DevExeSpace>();
+}
+void Boltzmann::FlagTruncation() const {
+  auto* mesh = pack->pmesh;
+  auto& flags = mesh->pmr->refine_flag;
+  const int nmb = pack->nmb_thispack;
+  const int first = mesh->gids_eachrank[global_variable::my_rank];
+  const auto& b = mesh->mb_indcs;
+  const int is = b.is, js = b.js, nx1 = b.nx1, nx2 = b.nx2;
+  const auto energy = moments;
+  const auto sizes = pack->pmb->mb_size.d_view;
+  Kokkos::View<Real*> peak("photon energy peak", nmb), error("photon error", nmb);
+  Kokkos::parallel_for(
+      "photon energy peak", Kokkos::RangePolicy<DevExeSpace>(0, nmb),
+      KOKKOS_LAMBDA(int m) {
+        Real p = 0;
+        for (int j = js; j < js + nx2; ++j)
+          for (int i = is; i < is + nx1; ++i) p = fmax(p, energy(m, 6, 0, j, i));
+        peak(m) = p;
+      });
+  const auto p = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), peak);
+  Real top = 0;
+  for (int m = 0; m < nmb; ++m) top = fmax(top, p(m));
+#if MPI_PARALLEL_ENABLED
+  MPI_Allreduce(MPI_IN_PLACE, &top, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
+#endif
+  const Real floor = refine_error_floor * top, length = refine_error_length;
+  Kokkos::parallel_for(
+      "photon truncation error", Kokkos::RangePolicy<DevExeSpace>(0, nmb),
+      KOKKOS_LAMBDA(int m) {
+        Real worst = 0;
+        // Active cells only, as for chi: the stencil slides inside the block.
+        for (int dir = 0; dir < 2 && top > 0; ++dir) {
+          const int count = dir == 0 ? nx1 : nx2;
+          const Real h = dir == 0 ? sizes(m).dx1 : sizes(m).dx2;
+          for (int j = 0; j < nx2; ++j)
+            for (int i = 0; i < nx1; ++i) {
+              const int point = dir == 0 ? i : j;
+              const int start = point < 3 ? 0 : point + 3 >= count ? count - 7 : point - 3;
+              Real sample[7], largest = 0;
+              for (int q = 0; q < 7; ++q) {
+                const int s = start + q;
+                sample[q] = energy(m, 6, 0, js + (dir == 1 ? s : j), is + (dir == 0 ? s : i));
+                largest = fmax(largest, sample[q]);
+                sample[q] /= top;
+              }
+              if (largest <= floor) continue;
+              worst = fmax(worst, z4c::ChiDerivativeTruncationError(sample, h, length,
+                                                                    point - start - 3));
+            }
+        }
+        error(m) = worst;
+      });
+  const auto e = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), error);
+  const auto& size = pack->pmb->mb_size.h_view;
+  auto level_of = [&](int m) { return mesh->lloc_eachmb[m + first].level - mesh->root_level; };
+  for (int m = 0; m < nmb; ++m) {
+    int& flag = flags.h_view(m + first);
+    if (e(m) > refine_error && level_of(m) < refine_error_level) flag = 1;
+    else if (e(m) > refine_error_release * refine_error &&
+             level_of(m) <= refine_error_level) flag = std::max(flag, 0);
+    else if (refine_alone && refine_energy <= 0 && flag == 0) flag = -1;
+  }
+  // The weighted flux does not cover prolongation at level boundaries: the axis blocks
+  // that hold radiation follow the finest of them, and are released only together.
+  if (refine_axis_uniform) {
+    auto lit = [&](int m) {
+      return size(m).x1min <= 0 && p(m) > refine_axis_floor * top && top > 0;
+    };
+    int finest = -1;
+    for (int m = 0; m < nmb; ++m)
+      if (lit(m)) finest = std::max(finest, level_of(m));
+#if MPI_PARALLEL_ENABLED
+    MPI_Allreduce(MPI_IN_PLACE, &finest, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+#endif
+    int goal[2] = {finest, 0};  // target level; whether a finest block is kept
+    for (int m = 0; m < nmb; ++m)
+      if (lit(m) && level_of(m) == finest) {
+        const int flag = flags.h_view(m + first);
+        if (flag > 0) goal[0] = finest + 1;
+        if (flag >= 0) goal[1] = 1;
+      }
+#if MPI_PARALLEL_ENABLED
+    MPI_Allreduce(MPI_IN_PLACE, goal, 2, MPI_INT, MPI_MAX, MPI_COMM_WORLD);
+#endif
+    for (int m = 0; m < nmb; ++m)
+      if (lit(m)) {
+        int& flag = flags.h_view(m + first);
+        if (level_of(m) < goal[0]) flag = 1;
+        else if (goal[1]) flag = std::max(flag, 0);
+      }
+  }
+  if (refine_report) {
+    const int levels = mesh->max_level - mesh->root_level + 1;
+    std::vector<Real> worst(levels, 0.);
+    std::vector<int> count(3 * levels, 0);  // blocks, asking to refine, kept
+    for (int m = 0; m < nmb; ++m) {
+      const int l = level_of(m);
+      worst[l] = fmax(worst[l], e(m));
+      ++count[3 * l];
+      count[3 * l + 1] += e(m) > refine_error;
+      count[3 * l + 2] += e(m) > refine_error_release * refine_error;
+    }
+#if MPI_PARALLEL_ENABLED
+    MPI_Allreduce(MPI_IN_PLACE, worst.data(), levels, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
+    MPI_Allreduce(MPI_IN_PLACE, count.data(), 3 * levels, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
+#endif
+    if (global_variable::my_rank == 0) {
+      std::cout << "PHOTON_REFINE time=" << mesh->time << " peak=" << top
+                << " threshold=" << refine_error;
+      for (int l = 0; l < levels; ++l)
+        if (count[3 * l])
+          std::cout << " L" << l << "=" << worst[l] << "/" << count[3 * l] << "/"
+                    << count[3 * l + 1] << "/" << count[3 * l + 2];
+      std::cout << std::endl;
+    }
   }
   flags.template modify<HostMemSpace>();
   flags.template sync<DevExeSpace>();
