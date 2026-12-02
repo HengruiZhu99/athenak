@@ -1455,6 +1455,27 @@ Real CartoonM0FastFlow::MinimumRadius() const {
 Real CartoonM0FastFlow::SelectedCenterZ() const {
   return M0SelectedCenterZ(candidates_, selected_);
 }
+
+std::vector<M0SampledSurface> CartoonM0FastFlow::SampleSelectedSurfaces(
+    const int nsample) const {
+  std::vector<M0SampledSurface> surfaces;
+  if (!found_ || nsample < 2) return surfaces;
+  for (const int index : selected_) {
+    if (index < 0 || index >= static_cast<int>(candidates_.size())) return {};
+    const auto &candidate = candidates_[index];
+    M0SampledSurface surface;
+    surface.center_z = candidate.center_z;
+    surface.radius.resize(nsample);
+    for (int n = 0; n < nsample; ++n) {
+      const M0Node node(kPi * n / (nsample - 1), 0.0, lmax_ + 1);
+      const Real radius = node.profile(candidate.coefficients)[0];
+      if (!std::isfinite(radius) || radius <= 0.0) return {};
+      surface.radius[n] = radius;
+    }
+    surfaces.push_back(std::move(surface));
+  }
+  return surfaces;
+}
 #endif
 
 }  // namespace z4c

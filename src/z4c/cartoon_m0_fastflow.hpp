@@ -56,6 +56,12 @@ struct M0CandidateSummary {
   std::vector<Real> coefficients;
 };
 
+//! One accepted surface sampled at theta_k = k pi / (n - 1) about (rho, z) = (0, center_z).
+struct M0SampledSurface {
+  Real center_z = 0.0;
+  std::vector<Real> radius;
+};
+
 struct M0AxisSample {
   bool valid = false;
   Real z = 0.0;
@@ -128,6 +134,9 @@ class CartoonM0FastFlow {
   Real InitialRadius() const { return initial_radius_; }
   Real MinimumRadius() const;
   Real SelectedCenterZ() const;
+  //! Radii of the currently accepted surfaces (empty when none is accepted), for
+  //! diagnostics that separate the interior from the exterior.
+  std::vector<M0SampledSurface> SampleSelectedSurfaces(int nsample) const;
   //! Restart-authoritative first accepted-surface time.
   Real TimeFirstFound() const { return time_first_found_; }
   int Lmax() const { return lmax_; }

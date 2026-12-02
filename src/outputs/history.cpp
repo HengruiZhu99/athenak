@@ -25,6 +25,7 @@
 #include "eos/eos.hpp"
 #include "hydro/hydro.hpp"
 #include "mhd/mhd.hpp"
+#include "z4c/cartoon_m0_fastflow.hpp"
 #include "z4c/cartoon_meridional_sampler.hpp"
 #include "z4c/curvature_diagnostics.hpp"
 #include "z4c/fastflow.hpp"
@@ -414,7 +415,13 @@ void HistoryOutput::LoadZ4cHistoryData(HistoryData *pdata, Mesh *pm) {
               : cycle_index + 1;
   const int telegraph_mu_min_index = opt.telegraph_lapse ? base_history_count : -1;
   const int telegraph_mu_max_index = opt.telegraph_lapse ? base_history_count + 1 : -1;
-  pdata->nhist = base_history_count + (opt.telegraph_lapse ? 2 : 0);
+  // Optional sums over the points outside the accepted apparent horizon, appended last.
+  constexpr int kExteriorColumns = 6;
+  const bool exterior = cartoon && opt.history_constraint_exterior;
+  const int exterior_index =
+      exterior ? base_history_count + (opt.telegraph_lapse ? 2 : 0) : -1;
+  pdata->nhist = base_history_count + (opt.telegraph_lapse ? 2 : 0) +
+                 (exterior ? kExteriorColumns : 0);
   if (pdata->nhist > NHISTORY_VARIABLES) {
     std::cerr << "### FATAL ERROR in " << __FILE__
               << ": Cartoon history inventory exceeds NHISTORY_VARIABLES"
@@ -456,6 +463,15 @@ void HistoryOutput::LoadZ4cHistoryData(HistoryData *pdata, Mesh *pm) {
     pdata->label[telegraph_mu_max_index] = "muMax";
     pdata->reduction[telegraph_mu_min_index] = HistoryData::Reduction::min;
     pdata->reduction[telegraph_mu_max_index] = HistoryData::Reduction::max;
+  }
+  if (exterior) {
+    pdata->label[exterior_index] = "ext-C2";
+    pdata->label[exterior_index + 1] = "ext-H2";
+    pdata->label[exterior_index + 2] = "ext-M2";
+    pdata->label[exterior_index + 3] = "ext-Z2";
+    pdata->label[exterior_index + 4] = "ext-Vol";
+    pdata->label[exterior_index + 5] = "ext-CLinf";
+    pdata->reduction[exterior_index + 5] = HistoryData::Reduction::max;
   }
   if (cartoon) {
     pdata->label[central_lapse_index] = "axisLapse";
@@ -751,6 +767,108 @@ void HistoryOutput::LoadZ4cHistoryData(HistoryData *pdata, Mesh *pm) {
       pdata->hdata[base + 1] = maxima[family].rho;
       pdata->hdata[base + 2] = maxima[family].z;
     }
+  }
+  if (exterior) {
+    // Same integrand, measure and excision as the first four columns, restricted to the
+    // points outside every accepted surface r = R(theta) about (0, center_z). With no
+    // accepted surface the sums equal the full-domain ones.
+    constexpr int kSurfaceSamples = 129;
+    std::vector<z4c::M0SampledSurface> surfaces;
+    const auto &flows = pm->pmb_pack->pz4c->pfastflow;
+    if (!flows.empty() && flows[0]->CartoonFinder() != nullptr) {
+      surfaces =
+          flows[0]->CartoonFinder()->SampleSelectedSurfaces(kSurfaceSamples);
+    }
+    const int nsurface = static_cast<int>(surfaces.size());
+    DvceArray2D<Real> surface_radius("history_surface_radius",
+                                     std::max(nsurface, 1), kSurfaceSamples);
+    DvceArray1D<Real> surface_center("history_surface_center",
+                                     std::max(nsurface, 1));
+    auto host_radius = Kokkos::create_mirror_view(surface_radius);
+    auto host_center = Kokkos::create_mirror_view(surface_center);
+    for (int s = 0; s < nsurface; ++s) {
+      host_center(s) = surfaces[s].center_z;
+      for (int n = 0; n < kSurfaceSamples; ++n) {
+        host_radius(s, n) = surfaces[s].radius[n];
+      }
+    }
+    Kokkos::deep_copy(surface_radius, host_radius);
+    Kokkos::deep_copy(surface_center, host_center);
+    const Real excise_chi = opt.excise_chi;
+    const Real pi = 3.14159265358979323846;
+    array_sum::GlobalSum exterior_sums;
+    Real exterior_maximum = 0.0;
+    Kokkos::parallel_reduce(
+        "Z4cHistoryExteriorConstraints",
+        Kokkos::RangePolicy<>(DevExeSpace(), 0, nmkji),
+        KOKKOS_LAMBDA(const int &idx, array_sum::GlobalSum &mb_sum,
+                      Real &rank_maximum) {
+          const int m = idx / nkji;
+          const int k0 = (idx - m * nkji) / nji;
+          const int j0 = (idx - m * nkji - k0 * nji) / nx1;
+          const int i0 = idx - m * nkji - k0 * nji - j0 * nx1;
+          const int i = i0 + is;
+          const int j = j0 + js;
+          const int k = k0 + ks;
+          if (z4c.chi(m, k, j, i) < excise_chi) return;
+          const Real rho = vertex
+                               ? VertexX(i0, layout.nx1, size.d_view(m).x1min,
+                                         size.d_view(m).x1max)
+                               : CellCenterX(i0, indcs.nx1, size.d_view(m).x1min,
+                                             size.d_view(m).x1max);
+          const Real z = vertex
+                             ? VertexX(j0, layout.nx2, size.d_view(m).x2min,
+                                       size.d_view(m).x2max)
+                             : CellCenterX(j0, indcs.nx2, size.d_view(m).x2min,
+                                           size.d_view(m).x2max);
+          if (!z4c::Z4cHistoryInsideRadius(
+                  history_constraint_radius, rho, z, 0.0)) return;
+          for (int s = 0; s < nsurface; ++s) {
+            const Real dz = z - surface_center(s);
+            const Real position =
+                Kokkos::atan2(rho, dz) / pi * (kSurfaceSamples - 1);
+            const int n = Kokkos::min(kSurfaceSamples - 2,
+                                      Kokkos::max(0, static_cast<int>(position)));
+            const Real radius = surface_radius(s, n) +
+                (position - n) * (surface_radius(s, n + 1) - surface_radius(s, n));
+            if (rho * rho + dz * dz < radius * radius) return;
+          }
+          const Real detg = adm::SpatialDet(
+              g_dd(m,0,0,k,j,i), g_dd(m,0,1,k,j,i),
+              g_dd(m,0,2,k,j,i), g_dd(m,1,1,k,j,i),
+              g_dd(m,1,2,k,j,i), g_dd(m,2,2,k,j,i));
+          const Real vol = copies * (vertex
+              ? z4c::Z4cDiagnosticVertexMeasure(
+                    symmetry_mode, rho, size.d_view(m).dx1, size.d_view(m).dx2,
+                    size.d_view(m).dx3, detg,
+                    z4c::Z4cNodalTrapezoidWeight(i, layout.is, layout.ie,
+                                                 layout.nx1 <= 1),
+                    z4c::Z4cNodalTrapezoidWeight(j, layout.js, layout.je,
+                                                 layout.nx2 <= 1),
+                    z4c::Z4cNodalTrapezoidWeight(k, layout.ks, layout.ke,
+                                                 layout.nx3 <= 1))
+              : z4c::Z4cDiagnosticCellMeasure(
+                    symmetry_mode, rho, size.d_view(m).dx1, size.d_view(m).dx2,
+                    size.d_view(m).dx3, detg));
+          array_sum::GlobalSum hvars;
+          hvars.the_array[0] = vol * u_con_(m,0,k,j,i);
+          hvars.the_array[1] = vol * SQR(u_con_(m,1,k,j,i));
+          hvars.the_array[2] = vol * u_con_(m,2,k,j,i);
+          hvars.the_array[3] = vol * u_con_(m,3,k,j,i);
+          hvars.the_array[4] = vol;
+          for (int n = 5; n < NREDUCTION_VARIABLES; ++n) hvars.the_array[n] = 0.0;
+          mb_sum += hvars;
+          const Real raw = u_con_(m,0,k,j,i);
+          const Real magnitude = (Kokkos::isfinite(raw) && raw >= 0.0)
+              ? Kokkos::sqrt(raw) : std::numeric_limits<Real>::infinity();
+          rank_maximum = fmax(rank_maximum, magnitude);
+        },
+        Kokkos::Sum<array_sum::GlobalSum>(exterior_sums),
+        Kokkos::Max<Real>(exterior_maximum));
+    for (int n = 0; n < 5; ++n) {
+      pdata->hdata[exterior_index + n] = exterior_sums.the_array[n];
+    }
+    pdata->hdata[exterior_index + 5] = exterior_maximum;
   }
   Real max_abs_K = 0.0;
   Kokkos::parallel_reduce(

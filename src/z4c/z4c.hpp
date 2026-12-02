@@ -262,6 +262,9 @@ class Z4c {
     // Spherical coordinate-radius cutoff for Z4c constraint history diagnostics.
     // A value of -1 retains the complete active domain.
     Real history_constraint_radius;
+    // Append constraint sums over the points outside the accepted apparent horizon
+    // (Cartoon finder) to the Z4c history. Default off: the history is unchanged.
+    bool history_constraint_exterior;
     // Default-off, fail-visible stage diagnostics for bounded instability audits.
     bool rhs_stage_diagnostics;
     Real rhs_stage_diagnostics_start_time;

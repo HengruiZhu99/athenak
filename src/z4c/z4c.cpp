@@ -376,6 +376,10 @@ Z4c::Z4c(MeshBlockPack *ppack, ParameterInput *pin) :
               << std::endl;
     std::exit(EXIT_FAILURE);
   }
+  // Read only when present, so that decks without the key keep their parameter dump.
+  opt.history_constraint_exterior =
+      pin->DoesParameterExist("z4c", "history_constraint_exterior") &&
+      pin->GetBoolean("z4c", "history_constraint_exterior");
   opt.rhs_stage_diagnostics =
       pin->GetOrAddBoolean("z4c", "rhs_stage_diagnostics", false);
   opt.rhs_stage_diagnostics_start_time =

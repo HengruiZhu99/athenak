@@ -49,6 +49,8 @@ class FastFlow {
   bool ShouldSearch(int cycle, Real time);
   void Find(int iter, Real time); // main functionality for finding AH
   void Write(int iter, Real time); // function for result writing
+  //! Cartoon finder (null outside Cartoon mode), read-only, for diagnostics.
+  const z4c::CartoonM0FastFlow *CartoonFinder() const { return cartoon_m0.get(); }
   template <int NGHOST>
   void MetricInterp();
   void ComputeSphericalHarmonics();
