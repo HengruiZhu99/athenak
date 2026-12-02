@@ -163,7 +163,8 @@ z4c::Z4cValidationInput CollectZ4cValidationInput(ParameterInput *pin,
         "cartoon_origin_lapse_radius_factor_0",
         "cartoon_pair_disjoint_fraction_0",
         "cartoon_center_z_0", "cartoon_axis_search_bound_0",
-        "cartoon_axis_search_samples_0"};
+        "cartoon_axis_search_samples_0", "cartoon_fast_interval_0",
+        "cartoon_fast_lapse_0"};
     for (const auto &block : pin->block) {
       if (block.block_name != "fastflow") continue;
       for (const auto &parameter : block.line) {
