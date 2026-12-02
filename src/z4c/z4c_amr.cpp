@@ -23,6 +23,8 @@
 #include "z4c/compact_object_tracker.hpp"
 #include "z4c/amr_shadow_sensor.hpp"
 #include "z4c/chi_truncation_sensor.hpp"
+#include "z4c/horizon_mask.hpp"
+#include "z4c/z4c_symmetry.hpp"
 #include "z4c/z4c.hpp"
 #include "z4c/z4c_vertex_topology.hpp"
 
@@ -124,6 +126,15 @@ Z4c_AMR::Z4c_AMR(ParameterInput *pin) {
     std::cout << "CHI_ERROR_HYSTERESIS effective_child_factor="
               << dchi_derefine_factor << " parent_factor=" << parent_factor << std::endl;
     chi_error_start_time = pin->GetOrAddReal("z4c_amr", "chi_error_start_time", 0.0);
+    // Read only when present, so that decks without the key keep their parameter dump.
+    if (pin->DoesParameterExist("z4c_amr", "horizon_mask_scale")) {
+      horizon_mask_scale = pin->GetReal("z4c_amr", "horizon_mask_scale");
+      if (!std::isfinite(horizon_mask_scale) || horizon_mask_scale < 0.0 ||
+          horizon_mask_scale > 1.0) {
+        std::cerr << "<z4c_amr>/horizon_mask_scale must lie in [0, 1]" << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+    }
     const Real bootstrap = pin->GetOrAddReal("z4c_amr", "dchi_max", 0.01);
     const int bootstrap_reference = pin->GetOrAddInteger("z4c_amr", "dchi_reference_nx1", current);
     chi_error_bootstrap_derefine = pin->GetOrAddReal("z4c_amr", "dchi_derefine_factor", 0.25);
@@ -378,6 +389,13 @@ void Z4c_AMR::RefineDchiMaxImpl(MeshBlockPack *pmbp) {
   const bool truncation = method == ChiTE && !bootstrapping;
   const Real error_length = chi_error_length;
   const auto sizes = pmbp->pmb->mb_size.d_view;
+  // Points inside the accepted horizon do not drive refinement (Cartoon only).
+  const bool masked = truncation && horizon_mask_scale > 0.0 &&
+      pmbp->z4c_symmetry.mode == Z4cSymmetryMode::cartoon_so2;
+  const HorizonMask horizon = BuildHorizonMask(
+      pmbp->z4c_restart_state.fastflow, masked ? horizon_mask_scale : 0.0);
+  const Real cell_offset =
+      std::is_same_v<Centering, VertexCenteredZ4c> ? 0.0 : 0.5;
 
 
   if (dchi_shadow_nyquist) WriteDchiShadow(pmbp);
@@ -398,6 +416,10 @@ void Z4c_AMR::RefineDchiMaxImpl(MeshBlockPack *pmbp) {
           // Global diagnostic ownership is unsuitable here: choosing one block
           // removes opposite faces from reflected blocks' sample sets.
           if (truncation) {
+            if (horizon.nsurface > 0 &&
+                horizon.Inside(
+                    sizes(m).x1min + (i - is + cell_offset) * sizes(m).dx1,
+                    sizes(m).x2min + (j - js + cell_offset) * sizes(m).dx2)) return;
             Real error = 0;
             for (int dir = 0; dir < 3; ++dir) {
               if ((dir == 0 && nx1 <= 1) || (dir == 1 && nx2 <= 1) ||

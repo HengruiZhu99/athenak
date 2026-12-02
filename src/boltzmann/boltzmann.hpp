@@ -166,6 +166,11 @@ class Boltzmann {
   Real refine_error_floor = 0.01, refine_axis_floor = 0.01;
   int refine_error_level = 0;
   bool refine_axis_uniform = true, refine_report = false;
+  // <z4c_amr>/horizon_mask_scale: the photon truncation criterion ignores cells with
+  // r < scale * R(theta) of the accepted horizon (0: none). history_centroid appends the
+  // energy-weighted g_phiphi sums to the photon history.
+  Real refine_horizon_scale = 0;
+  bool history_centroid = false;
   void FlagRefinement() const;
   void FlagEnergy() const;
   void FlagTruncation() const;

@@ -161,6 +161,11 @@ class CartoonM0FastFlow {
   int ntheta_;
   int iterations_;
   int find_interval_;
+  // Before the first accepted surface, search every fast_interval_ cycles once the
+  // origin lapse seen by the last search is below fast_lapse_ (0: disabled).
+  int fast_interval_ = 0;
+  Real fast_lapse_ = 0.0;
+  Real last_origin_lapse_ = 1.0;
   Real start_time_;
   Real stop_time_;
   Real initial_radius_;

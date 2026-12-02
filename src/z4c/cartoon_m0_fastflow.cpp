@@ -727,6 +727,17 @@ CartoonM0FastFlow::CartoonM0FastFlow(MeshBlockPack *pack, ParameterInput *pin,
   ntheta_ = pin->GetOrAddInteger("fastflow", "ntheta", 12);
   iterations_ = pin->GetOrAddInteger("fastflow", "flow_iterations_" + suffix, 100);
   find_interval_ = pin->GetOrAddInteger("fastflow", "find_interval_" + suffix, 1);
+  // Read only when present, so that decks without the keys keep their parameter dump.
+  if (pin->DoesParameterExist("fastflow", "cartoon_fast_interval_" + suffix)) {
+    fast_interval_ = pin->GetInteger("fastflow", "cartoon_fast_interval_" + suffix);
+    fast_lapse_ = pin->GetReal("fastflow", "cartoon_fast_lapse_" + suffix);
+    if (fast_interval_ < 0 || !std::isfinite(fast_lapse_) || fast_lapse_ < 0.0) {
+      std::cerr << "### FATAL ERROR in " << __FILE__
+                << ": cartoon_fast_interval must be >= 0 and cartoon_fast_lapse >= 0"
+                << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+  }
   start_time_ = pin->GetOrAddReal("fastflow", "start_time_" + suffix, 0.0);
   stop_time_ = pin->GetOrAddReal("fastflow", "stop_time_" + suffix, -1.0);
   initial_radius_ = pin->GetOrAddReal("fastflow", "initial_radius_" + suffix, 1.0);
@@ -799,7 +810,10 @@ CartoonM0FastFlow::~CartoonM0FastFlow() {
 }
 
 bool CartoonM0FastFlow::ShouldSearch(const int cycle, const Real time) const {
-  return cycle >= 0 && cycle % find_interval_ == 0 && time >= start_time_ &&
+  const int interval =
+      (fast_interval_ > 0 && time_first_found_ < 0.0 && last_origin_lapse_ < fast_lapse_)
+          ? fast_interval_ : find_interval_;
+  return cycle >= 0 && cycle % interval == 0 && time >= start_time_ &&
          (stop_time_ < 0.0 || time <= stop_time_);
 }
 
@@ -1214,6 +1228,7 @@ void CartoonM0FastFlow::Find(const int cycle, const Real time) {
   }
   const auto axis_samples = SampleAxisLapse(positions);
   const auto &origin_sample = axis_samples.front();
+  if (origin_sample.valid) last_origin_lapse_ = origin_sample.lapse;
   Real plus_center = 0.0, minus_center = 0.0;
   Real plus_lapse = 0.0, minus_lapse = 0.0;
   const bool plus_valid = !offcenter || SelectM0AxisLapseMinimum(

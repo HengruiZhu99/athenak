@@ -16,6 +16,7 @@
 #include "outputs/outputs.hpp"
 #include "parameter_input.hpp"
 #include "z4c/chi_truncation_sensor.hpp"
+#include "z4c/horizon_mask.hpp"
 #include "z4c/tmunu.hpp"
 #include "z4c/z4c.hpp"
 #include "z4c/z4c_vertex_topology.hpp"
@@ -279,6 +280,10 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
   // Read only when present, so decks without it keep their parameter dump.
   if (pin->DoesParameterExist("boltzmann", "refine_error"))
     refine_error = pin->GetReal("boltzmann", "refine_error");
+  if (pin->DoesParameterExist("z4c_amr", "horizon_mask_scale"))
+    refine_horizon_scale = pin->GetReal("z4c_amr", "horizon_mask_scale");
+  history_centroid = pin->DoesParameterExist("boltzmann", "history_centroid") &&
+                     pin->GetBoolean("boltzmann", "history_centroid");
   if (refine_error > 0) {
     const int deepest = pin->GetInteger("mesh_refinement", "num_levels") - 1;
     refine_alone = !pin->DoesParameterExist("z4c_amr", "method");
@@ -890,6 +895,45 @@ void RingHistory(HistoryData* data, Mesh* mesh) {
   data->hdata[2] = matter->escaped;
   data->hdata[3] = matter->escaped_j;
   data->hdata[4] = matter->work;
+  if (matter->history_centroid) {
+    // Centroid of the radiation in circumferential radius: sums of E sqrt(g_phiphi),
+    // E g_phiphi and E over the proper volume (E = Eulerian energy density, g_phiphi =
+    // rho^2 g_yy), over the whole domain (cen_*) and outside the accepted horizon (cex_*).
+    const z4c::HorizonMask horizon =
+        z4c::BuildHorizonMask(pack->z4c_restart_state.fastflow, 1.0);
+    const char* const names[6] = {"cen_R", "cen_g", "cen_E", "cex_R", "cex_g", "cex_E"};
+    Real sums[6] = {0, 0, 0, 0, 0, 0};
+    Kokkos::parallel_reduce(
+        "boltzmann centroid history",
+        Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<3>>(
+            {0, b.js, b.is}, {pack->nmb_thispack, b.je + 1, b.ie + 1}),
+        KOKKOS_LAMBDA(int m, int j, int i, Real& s0, Real& s1, Real& s2, Real& s3,
+                      Real& s4, Real& s5) {
+          const Real r = sz(m).x1min + (i - b.is + 0.5) * sz(m).dx1;
+          const Real z = sz(m).x2min + (j - b.js + 0.5) * sz(m).dx2;
+          Real g[3][3];
+          for (int a = 0; a < 3; ++a)
+            for (int c = 0; c < 3; ++c) g[a][c] = adm.g_dd(m, a, c, 0, j, i);
+          Frame f{};
+          f.Set(g);
+          const Real weight = 2 * M_PI * r * f.volume * sz(m).dx1 * sz(m).dx2 *
+                              moments(m, 6, 0, j, i);
+          const Real gpp = r * r * g[1][1];
+          s0 += weight * sqrt(gpp);
+          s1 += weight * gpp;
+          s2 += weight;
+          if (horizon.nsurface > 0 && horizon.Inside(r, z)) return;
+          s3 += weight * sqrt(gpp);
+          s4 += weight * gpp;
+          s5 += weight;
+        },
+        sums[0], sums[1], sums[2], sums[3], sums[4], sums[5]);
+    for (int k = 0; k < 6; ++k) {
+      data->label[data->nhist] = names[k];
+      data->hdata[data->nhist] = copies * sums[k];
+      ++data->nhist;
+    }
+  }
 }
 void Boltzmann::FlagRefinement() const {
   if (refine_energy > 0) FlagEnergy();
@@ -945,12 +989,20 @@ void Boltzmann::FlagTruncation() const {
   const auto energy = moments;
   const auto sizes = pack->pmb->mb_size.d_view;
   Kokkos::View<Real*> peak("photon energy peak", nmb), error("photon error", nmb);
+  // Cells inside the accepted horizon neither set the peak nor ask for refinement.
+  const z4c::HorizonMask horizon =
+      z4c::BuildHorizonMask(pack->z4c_restart_state.fastflow, refine_horizon_scale);
   Kokkos::parallel_for(
       "photon energy peak", Kokkos::RangePolicy<DevExeSpace>(0, nmb),
       KOKKOS_LAMBDA(int m) {
         Real p = 0;
         for (int j = js; j < js + nx2; ++j)
-          for (int i = is; i < is + nx1; ++i) p = fmax(p, energy(m, 6, 0, j, i));
+          for (int i = is; i < is + nx1; ++i) {
+            if (horizon.nsurface > 0 &&
+                horizon.Inside(sizes(m).x1min + (i - is + 0.5) * sizes(m).dx1,
+                               sizes(m).x2min + (j - js + 0.5) * sizes(m).dx2)) continue;
+            p = fmax(p, energy(m, 6, 0, j, i));
+          }
         peak(m) = p;
       });
   const auto p = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), peak);
@@ -970,6 +1022,9 @@ void Boltzmann::FlagTruncation() const {
           const Real h = dir == 0 ? sizes(m).dx1 : sizes(m).dx2;
           for (int j = 0; j < nx2; ++j)
             for (int i = 0; i < nx1; ++i) {
+              if (horizon.nsurface > 0 &&
+                  horizon.Inside(sizes(m).x1min + (i + 0.5) * sizes(m).dx1,
+                                 sizes(m).x2min + (j + 0.5) * sizes(m).dx2)) continue;
               const int point = dir == 0 ? i : j;
               const int start = point < 3 ? 0 : point + 3 >= count ? count - 7 : point - 3;
               Real sample[7], largest = 0;
