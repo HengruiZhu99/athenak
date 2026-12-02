@@ -623,6 +623,16 @@ first find 0.594 / 0.720 / 0.850 / 0.929), M_h / M_ADM = 0.944 / 0.944 / 0.950 /
 quasi-local measure (or of the surface) of up to 4 %, growing with spin. The same holds for the 0.9 candidate
 (J_h / M_h^2 = 0.955-0.993). Plot: momentum-map-tests/jcons/centroid/plot_horizon_spin.py.
 
+J/M^2 = 0.8 with nine levels (chi 0.002, photon flag capped at level 7, an extra level-7 box on the initial
+ring rho = 7-13, z < 2.2; jobs 75857 / 75858 with refine_error 0.05 / 0.003, to t = 50, 3268 cycles, 592 s, 43-124
+blocks, level 8 from t = 11.8): horizon first found at t = 24.8 (eight static levels: 28.9); at t = 49.8 M_h =
+1.0027, J_h = 0.8926, a_h = 0.888 (0.890 at t = 40.1), M_h / M_ADM = 0.951, J_h / J_ADM = 1.004 (1.0001 at the
+first find), finder residual 2e-5; C-norm2 0.003 at t = 50 (maximum 0.18; eight levels 0.24 at t = 40), J budget
+1.2e-14. So the J_h excess of the eight-level runs is resolution error of the horizon measurement, as argued.
+The two photon thresholds agree to 3 digits (a_h 0.8878 / 0.8875). The photon sensor on the level-7 ring reads
+0.005-0.012 (0.06 / 0.11 on levels 5 / 6): the initial ring is resolved at dx = 0.0625 and not at 0.25. Which
+of the two changes (ring resolution, ninth level) moves the horizon time by 4 was not separated.
+
 Coarse scan in J/M^2 (K state, weighted flux, occupancy = content, same grid, job 75268). Horizon first found /
 horizon mass, spin at the last find / end of run: 0.5: t = 17.9 / 0.996, 0.559 / metric assert at 24.0; 0.6:
 18.7 / 0.996, 0.675 / assert at 25.5; 0.7: 20.7 / 1.002, 0.796 / assert at 29.0; 0.8: 28.9 / 1.014, 0.924 /
