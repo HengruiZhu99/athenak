@@ -615,6 +615,14 @@ photon_E / E0 1.142, clamp maximum 2.7 %, 1208 cycles, horizon first found at t 
 1.093, energy 1.034), axis energy density 1.2 times the energy run's at t = 20 (plain 1.6). The abort is inside
 the horizon (the tetrad degenerates near the puncture) and is accepted.
 
+Reading of the horizon numbers: the finder's `spin_z` is the horizon angular momentum J_h, so every "spin"
+quoted in this section is J_h; the dimensionless spin is J_h / M_h^2 (M_h the Christodoulou mass). At the last
+accepted find, for J/M^2 = 0.5 / 0.6 / 0.7 / 0.8 (M_ADM = 1.0542): a_h = 0.564 / 0.681 / 0.794 / 0.898 (at the
+first find 0.594 / 0.720 / 0.850 / 0.929), M_h / M_ADM = 0.944 / 0.944 / 0.950 / 0.962, J_h / J_ADM = 1.006 /
+1.012 / 1.024 / 1.039. J_h above J_ADM, with the photon J conserved to round-off, is an error of the
+quasi-local measure (or of the surface) of up to 4 %, growing with spin. The same holds for the 0.9 candidate
+(J_h / M_h^2 = 0.955-0.993). Plot: momentum-map-tests/jcons/centroid/plot_horizon_spin.py.
+
 Coarse scan in J/M^2 (K state, weighted flux, occupancy = content, same grid, job 75268). Horizon first found /
 horizon mass, spin at the last find / end of run: 0.5: t = 17.9 / 0.996, 0.559 / metric assert at 24.0; 0.6:
 18.7 / 0.996, 0.675 / assert at 25.5; 0.7: 20.7 / 1.002, 0.796 / assert at 29.0; 0.8: 28.9 / 1.014, 0.924 /
