@@ -319,6 +319,18 @@ mode.
   closes only to truncation in K mode; tst/unit/boltzmann/evolution.py check_energy(conserved=
   "angular_momentum") checks photon_Jz + escaped_Jz instead.
   content and min_photon are state (K) quantities; clip/flux/pole/axis columns are K rates and *_src = 0.
+* Z4c history, `<z4c>/history_constraint_exterior = true` (read only if present; default off, history
+  unchanged): six columns appended last, ext-C2, ext-H2, ext-M2, ext-Z2, ext-Vol, ext-CLinf = the sums of
+  C-norm2, H-norm2, M-norm2, Z-norm2, Volume and the maximum of |C|, over the points outside every surface
+  the Cartoon finder currently accepts (rho^2 + (z - z_c)^2 >= R(theta)^2, R sampled at 129 angles from the
+  finder's expansion, linear in between). Other exclusions (excise_chi, history_constraint_radius) as in the
+  full columns. The mask is the last accepted surface, so it lags by up to find_interval cycles and is absent
+  while the finder rejects. Checked: without a surface the six equal the full columns bit for bit (1 and 2
+  ranks, flat ring); on the J/M^2 = 0.88 run restarted at t = 95.25 with excise_chi = 0 the full C-norm2 is
+  5668 and ext-C2 is 0.01938, and with the default excise_chi = 0.0625 both are 0.01936: there the default chi
+  excision already removes the whole interior (it removes slightly more volume than the surface mask). That is
+  not general: in the 0.91 run the constraint maximum sat inside the surface and was not chi-excised.
+  A restart takes the key from a second deck: `-r <rst> -i <file with the z4c key>`.
 * `boltzmann_bins` writes the state as stored, labelled k_<n> in K mode (f_<n> in energy mode), so the
   output records the mode.
 
@@ -665,8 +677,19 @@ M_ADM = 1.05432-1.05435). J budget round-off (1.4e-14 to 3.0e-14) in all five.
   1e4 later on the axis (z = 3-5), while the mesh grows to 526-637 blocks; 0.94 stopped at t = 82.8 on
   `max_nmb_per_rank`, 0.96 was cut at t = 68 by the job limit. The bounce is the observed outcome but the
   post-bounce state is not a solution of the constraints.
-Reading (hypothesis): collapse is certified up to 0.90 with late spin 0.93; between 0.91 and 0.96 the centre is
-under-resolved during the hover at small lapse, and the collapse/bounce boundary in that interval is not
+- 0.89 and 0.905 (jobs 76067, 76068; both reach t = 100, 1157 s and 1119 s). 0.89: clean; zero-expansion
+  surface from t = 47.2 (a_h = 0.966, M_h = 1.016, mean radius 0.27), inner surface from t = 52.5; a_h =
+  0.900-0.902 from t = 71 to 100, M_h / M_ADM = 0.951, J_h / J_ADM = 0.916; C-norm2 0.028 at the end (maximum
+  0.45 at t = 40). 0.905: surface accepted at t = 55.1 (a_h = 0.889, M_h = 0.917), but M_h then falls (0.931
+  at t = 59, 0.896 at t = 67, 0.705 at t = 97.8), every search from t = 67 to 97.8 is rejected, the inner
+  surface is never accepted, and C-norm2 grows to 235 at t = 100 with its maximum at rho = 0.5, outside the
+  surface (mean radius 0.18-0.23). Not a valid horizon.
+Formation and late spins of the clean nine-level runs (first find / settled): 0.80: 0.917 / 0.888; 0.88: 0.970
+/ 0.933; 0.89: 0.966 / 0.902; 0.90: 0.988 / 0.928. The settled values are not monotonic: scatter about 0.015.
+First finds are timed to 0.7 (finder every 50 cycles; a search costs 0.06-0.13 s, 0.7-1.6 % of the wall time,
+so every 10 cycles would cost 4-8 %), and that of 0.90 has M_h > M_ADM.
+Reading (hypothesis): collapse is certified up to 0.90 with late spin 0.90-0.93; from 0.905 to 0.96 the centre
+is under-resolved during the hover at small lapse, and the collapse/bounce boundary in that interval is not
 determined by these runs.
 
 Coarse scan in J/M^2 (K state, weighted flux, occupancy = content, same grid, job 75268). Horizon first found /
