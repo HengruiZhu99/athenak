@@ -633,6 +633,19 @@ The two photon thresholds agree to 3 digits (a_h 0.8878 / 0.8875). The photon se
 0.005-0.012 (0.06 / 0.11 on levels 5 / 6): the initial ring is resolved at dx = 0.0625 and not at 0.25. Which
 of the two changes (ring resolution, ninth level) moves the horizon time by 4 was not separated.
 
+J/M^2 = 0.9 with the same nine-level, refined-ring deck (job 76025 to t = 70, 755 s; continued from the t = 70
+restart file to t = 100, job 76031, 345 s: first restart on StellarAI and with AMR, header 3.7 MB, histories
+continuous). The finder makes two searches at every find, the zero-expansion surface (the apparent horizon,
+`*_horizon_0.txt`) and from it a surface with r Theta = `cartoon_inner_target_0` = -0.006 (`*_inner_0.txt`,
+never promoted). The horizon is accepted at every find from t = 63.5 (62 in a row), the inner surface from
+t = 75.4 (43 of 51). Accepted horizon at t = 63.5 / 70 / 83 / 99.7: M_h 1.080 / 1.044 / 1.022 / 1.019, J_h
+1.152 / 1.046 / 0.974 / 0.964, a_h 0.988 / 0.959 / 0.933 / 0.928 (0.926-0.928 from t = 87), narrowest
+radius 0.15 / 0.20 / 0.28 / 0.31. At t = 100: M_h / M_ADM = 0.967, J_h / J_ADM = 0.964 with 0.0099 of J still
+outside (J_ADM = 1.0002), so J_h is 2.7 % low there after being 15 % high at the first find: the early values
+are not usable and the late spin is good to a few per cent. Minimum lapse 0.0011, C-norm2 0.21 at t = 100
+(maximum 1.35), J budget 2.6e-14. So 0.9 collapses, later than the earlier runs could certify; in the two
+earlier 0.9 runs (eight levels; nine levels without the ring box) both searches failed throughout.
+
 Coarse scan in J/M^2 (K state, weighted flux, occupancy = content, same grid, job 75268). Horizon first found /
 horizon mass, spin at the last find / end of run: 0.5: t = 17.9 / 0.996, 0.559 / metric assert at 24.0; 0.6:
 18.7 / 0.996, 0.675 / assert at 25.5; 0.7: 20.7 / 1.002, 0.796 / assert at 29.0; 0.8: 28.9 / 1.014, 0.924 /
