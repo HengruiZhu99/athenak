@@ -614,3 +614,69 @@ photon_E / E0 1.142, clamp maximum 2.7 %, 1208 cycles, horizon first found at t 
 0.559 at t = 23.9, C-norm2 at t = 24 0.093 (plain 0.168, energy 0.012); slice energy at t = 20 1.030 (plain
 1.093, energy 1.034), axis energy density 1.2 times the energy run's at t = 20 (plain 1.6). The abort is inside
 the horizon (the tetrad degenerates near the puncture) and is accepted.
+
+Coarse scan in J/M^2 (K state, weighted flux, occupancy = content, same grid, job 75268). Horizon first found /
+horizon mass, spin at the last find / end of run: 0.5: t = 17.9 / 0.996, 0.559 / metric assert at 24.0; 0.6:
+18.7 / 0.996, 0.675 / assert at 25.5; 0.7: 20.7 / 1.002, 0.796 / assert at 29.0; 0.8: 28.9 / 1.014, 0.924 /
+t = 40 reached, minimum lapse 0.0036; 0.9: no accepted horizon by t = 40 (finder at its iteration limit, trial
+mass 1.02, spin 0.98), minimum lapse 0.031 at t = 37.5, off-axis C-norm2 6.0 and rising: undecided; 1.0: bounce.
+Maximum |dJ / J| <= 1e-14 in all, no NaN. The asserts are after the horizon forms (accepted, see above).
+
+Resolution at J/M^2 = 1 (t = 40; root cells 24 / 36 / 48 at 24 x 48 bins, and 36 cells at 36 x 72 bins):
+
+| | J budget | min lapse (t) | lapse at 40 | C-norm2 at 40 (max) | photon_E / E0 | cycles / wall |
+|---|---|---|---|---|---|---|
+| K, 24 | 9.6e-15 | 0.1055 (21.3) | 0.527 | 11.2 (29.9) | 0.862 | 2903 / 257 s |
+| K, 36 | 6.9e-15 | 0.1031 (22.0) | 0.560 | 8.4 (31.4) | 0.845 | 2032 / 293 s |
+| K, 48 | 6.9e-15 | 0.1007 (23.0) | 0.559 | 5.7 (26.3) | 0.843 | 2090 / 446 s |
+| K, 36, 36 x 72 bins | 1.1e-14 | 0.1028 (22.0) | 0.536 | 9.2 (36.5) | 0.853 | 3311 / 991 s |
+| energy, 24 | -4.1 % | 0.1068 (21.0) | 0.590 | 7.7 (24.7) | 0.836 | 2420 / 218 s |
+| energy, 36 | -2.8 % | 0.1036 (21.8) | 0.588 | 7.7 (32.9) | 0.831 | 1865 / 279 s |
+| energy, 48 | -2.0 % | 0.1012 (23.0) | 0.577 | 5.3 (24.6) | 0.834 | 2045 / 474 s |
+| energy, 36, 36 x 72 bins | -3.5 % | 0.1028 (22.0) | 0.562 | 8.5 (33.7) | 0.834 | 3037 / 971 s |
+
+The energy state's J error falls only as about 1 / N in space and does not fall with more bins. The minimum
+lapse agrees between the states to 0.5 % at 48 cells. The lapse at t = 40 is not converged: it moves by -0.025
+with more bins in both states and by +-0.03 between meshes (below), so it does not rank the states.
+The K limiters fall with resolution (clamp maximum 0.23 / 0.12 / 0.07 % of photon_E at 24 / 36 / 48).
+
+Restart: the reader (`ParameterInput::LoadFromFile`) stops when the parameter block exceeds 40 kB; with the
+stored adaptive map it is 36 MB in these runs, so they cannot be restarted (found on the 0.9 continuation;
+not changed here).
+
+Dynamic refinement (2.8; J/M^2 = 1, K state, weighted flux, t = 40, adaptive mesh started from the static
+boxes, checks every 64 cycles; build 9aa17336f in a second tree):
+
+| mesh | blocks (min-max) | cycles / wall | min lapse (t) | lapse at 40 | C-norm2 at 40 (max) | J budget |
+|---|---|---|---|---|---|---|
+| static, 8 levels | 46 | 2032 / 293 s | 0.1031 (22.0) | 0.5603 | 8.42 (31.4) | 6.9e-15 |
+| chi 0.002 | 43-112 | 2032 / 360 s | 0.1030 (22.0) | 0.5594 | 8.46 (31.5) | 6.7e-15 |
+| chi 0.002, 9 levels | 43-118 | 2317 / 437 s | 0.1015 (22.5) | 0.598 | 1.35 (11.4) | 7.8e-15 |
+| chi 0.002 + photon 0.01 | 46-112 | 2032 / 366 s | 0.1029 (22.0) | 0.5573 | 8.50 (31.8) | 6.7e-15 |
+| chi 0.008 | 40-64 | 1985 / 306 s | 0.1041 (21.8) | 0.5795 | 7.99 (30.1) | 6.7e-15 |
+| chi 0.032 | 22-46 | 2127 / 268 s | 0.1049 (21.8) | 0.5888 | 7.86 (28.8) | 7.1e-15 |
+| chi 0.032 + energy flag (1e-3 -> level 6, 3e-2 -> 7) | 22-46 | 2142 / 271 s | 0.1043 (22.0) | 0.5786 | 8.07 (29.9) | 7.1e-15 |
+| chi 0.032 + photon 0.05, cap level 6 | 22-64 | 2142 / 284 s | 0.1043 (22.0) | 0.5786 | 8.07 (29.9) | 6.9e-15 |
+| chi 0.032 + photon 0.05, cap level 7 | 25-91 | 2030 / 305 s | 0.1029 (22.0) | 0.5573 | 8.50 (31.8) | 7.1e-15 |
+| chi 0.032 + energy flag with the level-7 floor box (radius 4.4) | 46 | 2032 / 296 s | 0.1031 (22.0) | 0.5603 | 8.42 (31.4) | 6.9e-15 |
+
+* J stays at round-off through every regrid with back-reaction (first test of that).
+* The step count is not set by the mesh: early by the finest level, which every run keeps or regains before the
+  collapse, late by the photon step bound (dt 0.034 -> 0.0015). The cost per cycle is 0.14 s at 46 blocks and
+  0.18 s at about 90, so the block count is a minor part of the cost at this size. No dynamic mesh is cheaper
+  than the static boxes at the static run's accuracy; the loosest is 9 % cheaper and moves the minimum lapse by
+  1.7 %.
+* chi 0.002 never releases level 7 and doubles the blocks from t = 10. A ninth level is excited at t = 12.0
+  and kept to the end (71 % of the run): constraints six times lower, 49 % more wall time.
+* The photon energy density is not smooth on any level: the sensor reads 0.06 / 0.11 on levels 5 / 6 for the
+  initial ring and 1-300 on level 7 through the collapse (it grows on refinement instead of falling by 16).
+  The truncation flag therefore needs its level cap. With the cap at level 7 on top of the loose metric
+  threshold it reproduces the chi 0.002 run at 15 % less wall time; with the cap at 6 it equals the energy
+  flag until the radiation re-expands (t > 36), where it alone refines.
+* Axis: runs that release level 7 at the centre before the ring arrives have 370-420 times the static run's
+  axis energy density at t = 10 (4e-5 against 1e-7; 0.3 % of the peak) and 1.2-1.7 times at t = 15-25; runs
+  that keep level 7 agree with it to 5 % (13 % at one time). With nine levels it is 0.01 of the static value
+  for t = 15-25. The axis blocks were on one level in all of these, so this is the resolution of the axis
+  cells, not a level boundary across the axis; the latter case did not occur and is untested.
+* J/M^2 = 0.5 with chi 0.002: horizon found, mass 0.996 and spin 0.559 at t = 23.9 (static: the same), J budget
+  4.9e-15, 43-112 blocks, stops on the known assert at t = 24.0.
