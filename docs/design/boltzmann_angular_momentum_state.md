@@ -620,7 +620,12 @@ horizon mass, spin at the last find / end of run: 0.5: t = 17.9 / 0.996, 0.559 /
 18.7 / 0.996, 0.675 / assert at 25.5; 0.7: 20.7 / 1.002, 0.796 / assert at 29.0; 0.8: 28.9 / 1.014, 0.924 /
 t = 40 reached, minimum lapse 0.0036; 0.9: no accepted horizon by t = 40 (finder at its iteration limit, trial
 mass 1.02, spin 0.98), minimum lapse 0.031 at t = 37.5, off-axis C-norm2 6.0 and rising: undecided; 1.0: bounce.
-Maximum |dJ / J| <= 1e-14 in all, no NaN. The asserts are after the horizon forms (accepted, see above).
+Maximum |dJ / J| <= 1e-14 in all, no NaN.
+0.9 rerun to t = 70 (job 75469): the lapse recovers to 0.050 at t = 44, then collapses (0.024 at 50, minimum
+0.0057 at 58.3, 0.008 at 70); J budget 1.1e-14. The finder never accepts a surface: from t = 49 its trial
+surface has residual 6e-4 to 1e-2, mass 0.97-1.03 and spin 0.82-1.00, rejected as `pointwise_expansion` or
+`iteration_limit`. Off-axis C-norm2 grows from 5 at t = 48 to 49 at t = 70. So 0.9 collapses at this
+resolution, to a near-extremal configuration the finder cannot certify, and its endpoint is not clean. The asserts are after the horizon forms (accepted, see above).
 
 Resolution at J/M^2 = 1 (t = 40; root cells 24 / 36 / 48 at 24 x 48 bins, and 36 cells at 36 x 72 bins):
 
