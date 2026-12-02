@@ -662,9 +662,13 @@ lapse agrees between the states to 0.5 % at 48 cells. The lapse at t = 40 is not
 with more bins in both states and by +-0.03 between meshes (below), so it does not rank the states.
 The K limiters fall with resolution (clamp maximum 0.23 / 0.12 / 0.07 % of photon_E at 24 / 36 / 48).
 
-Restart: the reader (`ParameterInput::LoadFromFile`) stops when the parameter block exceeds 40 kB; with the
-stored adaptive map it is 36 MB in these runs, so they cannot be restarted (found on the 0.9 continuation;
-not changed here).
+Restart: the reader (`ParameterInput::LoadFromFile`) stopped when the parameter block exceeded 40 kB; with
+the stored adaptive map it was 36 MB in these runs (the dump pads every value of a block to the longest, and
+the map record sat with ten others in `boltzmann_restart`), so they could not be restarted (found on the 0.9
+continuation). Fixed: the reader takes a block of any size (1 MB chunks, the marker searched in the new bytes
+only), and the map record has its own block `boltzmann_restart_map` (older files are still read). Flat ring,
+adaptive map, K state, 2 ranks: a run restarted at t = 1 gives the same energy density at t = 2 as the straight
+run to the last bit (history sums to the last digit); header 55 kB instead of 396 kB.
 
 Dynamic refinement (2.8; J/M^2 = 1, K state, weighted flux, t = 40, adaptive mesh started from the static
 boxes, checks every 64 cycles; build 9aa17336f in a second tree):

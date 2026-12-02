@@ -210,15 +210,20 @@ void ParameterInput::LoadFromStream(std::istream &is) {
 //  \brief Read the parameters from an input or restart file.
 
 void ParameterInput::LoadFromFile(IOWrapper &input, bool single_file_per_rank) {
-  std::stringstream par;
-  constexpr int kBufSize = 4096;
-  char buf[kBufSize];
-  IOWrapperSizeT header = 0, ret, loc;
+  // The parameter block of a restart file has no fixed size: records stored for the
+  // restart (the Boltzmann latitude map) can make it many megabytes. Read it in chunks
+  // and search only the new bytes, plus enough of the previous chunk to catch a marker
+  // that straddles two chunks.
+  constexpr int kBufSize = 1 << 20;
+  const std::string marker = "<par_end>";
+  std::vector<char> buf(kBufSize);
+  std::string text;
+  IOWrapperSizeT header = 0, ret = 0, loc;
 
   // search for <par_end> (reading from restart files) or EOF (reading from input file).
   do {
     if (global_variable::my_rank == 0 || single_file_per_rank) {
-      ret = input.Read_bytes(buf, sizeof(char), kBufSize, single_file_per_rank);
+      ret = input.Read_bytes(buf.data(), sizeof(char), kBufSize, single_file_per_rank);
     }
 #if MPI_PARALLEL_ENABLED
     // then broadcasts it
@@ -227,25 +232,19 @@ void ParameterInput::LoadFromFile(IOWrapper &input, bool single_file_per_rank) {
     if (ret == 0) {
       break;
     }
-    MPI_Bcast(buf, ret, MPI_BYTE, 0, MPI_COMM_WORLD);
+    MPI_Bcast(buf.data(), ret, MPI_BYTE, 0, MPI_COMM_WORLD);
   }
 #endif
-    par.write(buf, ret); // add the buffer into the stream
+    const std::size_t from = text.size() < marker.size() ? 0 : text.size() - marker.size();
+    text.append(buf.data(), ret); // add the buffer to the text
     header += ret;
-    std::string sbuf = par.str(); // create string for search
-    loc = sbuf.find("<par_end>", 0); // search from the top of the stream
+    loc = text.find(marker, from);
     if (loc != std::string::npos) { // found <par_end>
       header = loc + 10; // store the header length
       break;
     }
-    if (header > kBufSize*10) {
-      std::cout << "### FATAL ERROR in " << __FILE__ << " at line " << __LINE__
-                << std::endl << "<par_end> is not found in the first 40KBytes."
-                << std::endl << "Probably the file is broken or the wrong file is "
-                << "specified" << std::endl;
-      std::exit(EXIT_FAILURE);
-    }
   } while (ret == kBufSize); // till EOF (or par_end is found)
+  std::stringstream par(text);
 
   // Now par contains the parameter inputs + some additional including <par_end>
   // Read the stream and load the parameters

@@ -366,7 +366,8 @@ void Boltzmann::StoreMap(ParameterInput* pin) const {
   std::ostringstream out;
   out.precision(17);
   for (size_t n = 0; n < host.size(); ++n) out << (n ? "," : "") << host.data()[n];
-  pin->SetString("boltzmann_restart", "map_control", out.str());
+  // A block of its own: the parameter dump pads every value of a block to its longest.
+  pin->SetString("boltzmann_restart_map", "map_control", out.str());
   std::ostringstream ramp;
   ramp.precision(17);
   ramp << ramp_start << "," << ramp_time;
@@ -377,7 +378,10 @@ void Boltzmann::StoreMap(ParameterInput* pin) const {
 void Boltzmann::LoadMap(ParameterInput* pin) {
   if (!adaptive) return;
   auto host = Kokkos::create_mirror_view(Kokkos::HostSpace(), control);
-  if (!pin->DoesParameterExist("boltzmann_restart", "map_control") ||
+  // Restart files written before the record had its own block keep it in boltzmann_restart.
+  const std::string home = pin->DoesParameterExist("boltzmann_restart_map", "map_control")
+                               ? "boltzmann_restart_map" : "boltzmann_restart";
+  if (!pin->DoesParameterExist(home, "map_control") ||
       pin->GetInteger("boltzmann_restart", "map_nodes") != static_cast<int>(host.size()))
     throw std::runtime_error("restart lacks a matching Boltzmann latitude map");
   auto parse = [](const std::string& text, Real* values, size_t count) {
@@ -388,7 +392,7 @@ void Boltzmann::LoadMap(ParameterInput* pin) {
       values[n] = std::stod(item);
     }
   };
-  parse(pin->GetString("boltzmann_restart", "map_control"), host.data(), host.size());
+  parse(pin->GetString(home, "map_control"), host.data(), host.size());
   Real ramp[2];
   parse(pin->GetString("boltzmann_restart", "map_ramp"), ramp, 2);
   Kokkos::deep_copy(control, host);
