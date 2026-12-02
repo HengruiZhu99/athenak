@@ -557,11 +557,21 @@ The symmetric axis recovery alone did not bring the K run closer to the energy r
 t = 22.3 (one-sided 0.1015; energy 0.1036 at 21.8), lapse at t = 40 0.535 (0.535; 0.588), C-norm2 8.54 (8.36;
 7.68), H-norm2 2.27 (2.17; 2.34); the clamp maximum fell from 0.28 to 0.15 % of photon_E. The Eulerian energy
 density on the axis is 60-270 times the energy run's for t = 15-30 (one-sided: up to 3800 times), and the
-photon energy in the slice at t = 30 is 1.043 against 0.978. That is the transport defect of 2.7; the rerun
-with the weighted flux reconstruction is job 74873.
+photon energy in the slice at t = 30 is 1.043 against 0.978. That is the transport defect of 2.7.
+
+With the weighted flux reconstruction (13e52b519, job 74873, same settings): J budget +6.9e-15, photon_E / E0
+0.845, minimum lapse 0.1031 at t = 22.0, lapse at t = 40 0.560 (about half of the gap to the energy run's 0.588
+closed), C-norm2 8.42 (maximum over the run 31.4 against 35.4 plain and 32.9 energy), H-norm2 2.37, 2032 cycles
+in 293 s (plain 2554 / 368 s; energy 1865 / 279 s). Axis energy density over the energy run's: 4-19 times for
+t = 10-40 (plain 11-274 times); slice energy at t = 30 1.025; <sqrt(g_phiphi)>_E at t = 40 3.95 (plain 3.81,
+energy 4.03). Limiters: bound clip max 0.044 %, clamp max 0.12 % of photon_E.
 
 J/M^2 = 0.5 member (mu0 = 0.0483, M_ADM 1.0542, same grid and settings, occupancy = content): both states form
-an apparent horizon at t = 23 (horizon mass 0.998 energy / 0.997 K, spin 0.566 / 0.558) and both abort at
-t = 24.1 with the device assert `invalid Boltzmann spatial metric`, so the abort is not a property of the K
+an apparent horizon (first found at t = 17.4 energy / 17.8 K; at t = 24 horizon mass 0.999 / 0.997, spin
+0.566 / 0.558) and both abort at t = 24.1 with the device assert `invalid Boltzmann spatial metric`, so the abort is not a property of the K
 state. Up to t = 24 the energy state's J budget is +14.0 %, the K state's 4.7e-15; photon_E / E0 1.118 against
-1.200; the K clamp reaches 3.9 % of photon_E; cycles 1089 against 1386.
+1.200; the K clamp reaches 3.9 % of photon_E; cycles 1089 against 1386. With the weighted flux reconstruction (job 74954): J budget 4.0e-15,
+photon_E / E0 1.142, clamp maximum 2.7 %, 1208 cycles, horizon first found at t = 17.9, mass 0.996 and spin
+0.559 at t = 23.9, C-norm2 at t = 24 0.093 (plain 0.168, energy 0.012); slice energy at t = 20 1.030 (plain
+1.093, energy 1.034), axis energy density 1.2 times the energy run's at t = 20 (plain 1.6). The abort is inside
+the horizon (the tetrad degenerates near the puncture) and is accepted.
