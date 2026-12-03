@@ -688,6 +688,33 @@ Formation and late spins of the clean nine-level runs (first find / settled): 0.
 / 0.933; 0.89: 0.966 / 0.902; 0.90: 0.988 / 0.928. The settled values are not monotonic: scatter about 0.015.
 First finds are timed to 0.7 (finder every 50 cycles; a search costs 0.06-0.13 s, 0.7-1.6 % of the wall time,
 so every 10 cycles would cost 4-8 %), and that of 0.90 has M_h > M_ADM.
+Threshold-search machinery (all opt-in keys; deck `jcons/amr/narrow_amr16.in`, 16 levels allowed, initial
+refinement unchanged): `<z4c_amr>/horizon_mask_scale = 0.8` (chi and photon truncation criteria, and the
+photon peak, ignore r < 0.8 R(theta) of the accepted surface); `deep_level = 8`, `deep_log_gradient = 0.2`,
+`deep_chi_min = 0.0625` (above level 8 a block refines only if S = h |grad ln chi| > 0.2 over points with
+chi >= 1/16 outside the mask, released below 0.08); `horizon_cells_max = 24` (no cells below minimum horizon
+radius / 24); `<fastflow>/find_interval_0 = 10`, `cartoon_fast_interval_0 = 2`, `cartoon_fast_lapse_0 = 0.05`;
+`<boltzmann>/history_centroid` (cen_R, cen_g, cen_E, cex_R, cex_g, cex_E = sums of E sqrt(g_phiphi),
+E g_phiphi, E over proper volume, whole domain / outside the horizon).
+- Why the gate: with an 11-level cap and no gate, chi_truncation took 0.88, 0.90 and 0.905 to the cap (level
+  10) by t = 15-17, before any horizon; the photon estimate grows with refinement there (0.39 / 29 / 365 at
+  levels 8 / 9 / 10). Calibration of S at level 8 on the nine-level runs: 0.12-0.155 for 0.88 and 0.90 (0.131
+  steady after formation), 0.12-0.147 for 0.905, 0.17 (t = 55) and 0.25 (t = 60) for 0.92.
+- Gated 16-level runs (jobs 76107-76110): 0.88, 0.90, 0.905 never leave level 8 (0.88: 7584 cycles, as the
+  nine-level run); 0.92 reaches level 9 at t = 57.5. First finds bracketed to 0.025-0.03 in t (0.01 for 0.92):
+  0.88 t = 42.99, 0.90 t = 63.50, 0.905 t = 54.95, 0.92 t = 56.18, with the same M_h, J_h as before. 0.905
+  (C-norm2 235, M_h falling to 0.70) and 0.92 (metric assertion at t = 62.6, C-norm2 12) are NOT cured: their
+  constraint growth starts before the horizon at rho = 0.5 where S is small, so the gate does not see it.
+- Spin from the exact J budget. In axisymmetry gravitational waves carry no J, so the horizon holds
+  J_in = photon_Jz - photon_Jext (state sums, exact). At formation nearly all J is inside (J_ext = 0.0015 of
+  0.978 for 0.88; 0.014 of 1.000 for 0.90), and J_ext stays constant afterwards, so the decline of the
+  finder's J_h after formation (0.975 -> 0.944 for 0.88; 1.152 -> 0.964 for 0.90) is measurement error.
+  With M^2 = M_irr^2 + J_in^2 / (4 M_irr^2), a = J_in / M^2 (2 after first find / last): 0.80: 0.909 (first
+  0.916) / 0.886; 0.88: 0.966 / 0.945; 0.89: 0.957 (first 0.964) / 0.933; 0.90: 0.948 (first 0.953) / 0.938.
+  Only M_irr (the area) carries error. Formation spin peaks near 0.88-0.89 at about 0.97 and is lower at 0.90.
+- Centroid: after formation the exterior holds 5e-4 (0.88) to 4e-3 (0.90) of energy, moving out at about 0.87,
+  so the exterior-only centroid always disperses; the whole-domain one is dominated by the interior. Neither
+  separates a balance point from the collapse threshold yet.
 Reading (hypothesis): collapse is certified up to 0.90 with late spin 0.90-0.93; from 0.905 to 0.96 the centre
 is under-resolved during the hover at small lapse, and the collapse/bounce boundary in that interval is not
 determined by these runs.
