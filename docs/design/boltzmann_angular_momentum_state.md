@@ -349,8 +349,30 @@ mode.
   `<boltzmann>/excise_test_radius = a` replaces the surface by a sphere of radius a about the origin (tests).
   Checked (flat ring, 24^2, 2 ranks, K mode, sphere a = 9 which removes 97 % of J in t = 6): budget residual
   2.5e-15 (1.6e-15 with a = 0); energy mode without the key bit-identical to base; evolution.py
-  angular_momentum residual 3.0e-15. Not yet run on a collapse member (StellarAI login expired).
-  Deck `jcons/amr/narrow_amr16_exc.in` = narrow_amr16.in + excise_horizon_scale = 0.25.
+  angular_momentum residual 3.0e-15.
+  Deck `jcons/amr/narrow_amr16_exc.in` = narrow_amr16.in + excise_horizon_scale = 0.25,
+  `<z4c>` lapse_sign_horizon_scale = 0.25, floor_chi = true, chi_min_floor = 1e-10, lapse_min_floor = 1e-10.
+* Z4c keys that go with it (read only if present; energy mode bit-identical to base without them):
+  `<z4c>/lapse_min_floor` floors alpha after each RK update in the Z4cFloorChi pass (which now loops over the
+  layout's evolved points, so the last vertex on the VC grid is included, and is queued when either floor is
+  set); `<z4c>/lapse_sign_horizon_scale = s` waives the alpha > 0 requirement of the state check at
+  r < s R(theta).
+* Collapse members with excision (J/M^2 = 0.905, 0.91, 0.92; 16-level cap; StellarAI gpu-test, 30 min):
+  - excision alone (tag amr16x): all three stop 3-4 after the first find (t = 58.04, 56.95, 59.86) on the
+    Z4c state check, reason nonpositive_lapse at the origin vertex (alpha = -3e-8 .. -4e-7, chi 1e-3 .. 4e-3,
+    Theta -6 .. -11). Without excision 0.905 ran to t = 100, so the excision brings this on.
+  - excision + sign waiver (amr16y): same cycles, now `Z4c timestep contract: nonfinite ... rate`.
+  - excision + waiver + floors 1e-10 (amr16z): no abort. 0.905 to t = 100; 0.91 to t = 100 (previously
+    aborted on the Boltzmann metric at t = 65.0); 0.92 to t = 80.8 at the wall limit (previously t = 62.6).
+    J budget (photon_Jz + escaped_Jz + excised_Jz) 2.4e-14, 3.6e-14, 2.7e-14.
+    0.91: surface accepted at all 329 searches from t = 54.13; excised_Jz 0.936 of J_0 = 1.0116 by t = 100,
+    photon_Jext 0.076; M_irr 0.754 -> 0.964 (t = 70) -> 0.908 (t = 100, a 6 % fall after the peak);
+    with exact J: M = 1.044 = 0.990 M_ADM, a = 0.859 at t = 100; ext-C2 8.8 (t = 57) -> 0.94 (t = 100).
+    0.92: accepted at 365 of 378 searches; photon_Jext 0.880 (t = 57) -> 0.825 (constant from t ~ 70);
+    M_irr 0.431 -> 0.476, M = 0.519, a = 0.73 at t = 80; ext-C2 14.6 -> 6.6.
+    0.905: identical to the run without excision up to t = 66 (M_irr at t = 60: 0.7737 vs 0.7743, ext-C2 9.6
+    both); the finder accepts nothing after t = 66.31 in either run (iteration_limit, pointwise_expansion,
+    underresolved_surface), so its late C-norm2 (227 at t = 100) is a whole-domain sum. Not explained.
 * `boltzmann_bins` writes the state as stored, labelled k_<n> in K mode (f_<n> in energy mode), so the
   output records the mode.
 
