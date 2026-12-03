@@ -165,6 +165,10 @@ class CartoonM0FastFlow {
   // origin lapse seen by the last search is below fast_lapse_ (0: disabled).
   int fast_interval_ = 0;
   Real fast_lapse_ = 0.0;
+  // Extra spherical origin trials of radius initial_radius / 4^k, k = 1..small_seeds_, tried
+  // after the standard ones while the origin lapse is below fast_lapse_ (0: none). For
+  // horizons much smaller than initial_radius, which the standard trials may not reach.
+  int small_seeds_ = 0;
   Real last_origin_lapse_ = 1.0;
   Real start_time_;
   Real stop_time_;

@@ -738,6 +738,13 @@ CartoonM0FastFlow::CartoonM0FastFlow(MeshBlockPack *pack, ParameterInput *pin,
       std::exit(EXIT_FAILURE);
     }
   }
+  if (pin->DoesParameterExist("fastflow", "cartoon_small_seeds_" + suffix)) {
+    small_seeds_ = pin->GetInteger("fastflow", "cartoon_small_seeds_" + suffix);
+    if (small_seeds_ < 0 || small_seeds_ > 8) {
+      std::cerr << "<fastflow>/cartoon_small_seeds must lie in [0, 8]" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+  }
   start_time_ = pin->GetOrAddReal("fastflow", "start_time_" + suffix, 0.0);
   stop_time_ = pin->GetOrAddReal("fastflow", "stop_time_" + suffix, -1.0);
   initial_radius_ = pin->GetOrAddReal("fastflow", "initial_radius_" + suffix, 1.0);
@@ -1280,9 +1287,16 @@ void CartoonM0FastFlow::Find(const int cycle, const Real time) {
       // A small sphere can lie inside the basin of the inner root. A larger
       // origin trial also covers common surfaces enclosing both axial centers.
       // Keep mirror seeds disjoint. All trials use the same acceptance checks.
-      const std::vector<std::array<Real, 2>> seed_axes = entry.first == "origin"
+      std::vector<std::array<Real, 2>> seed_axes = entry.first == "origin"
           ? std::vector<std::array<Real, 2>>{{4.0, 4.0}, {1.0, 2.0}, {1.0, 1.0}}
           : std::vector<std::array<Real, 2>>{{1.0, 1.0}};
+      if (entry.first == "origin" && origin_sample.lapse < fast_lapse_) {
+        Real factor = 1.0;
+        for (int k = 0; k < small_seeds_; ++k) {
+          factor *= 0.25;
+          seed_axes.push_back({factor, factor});
+        }
+      }
       for (const auto &axes : seed_axes) {
         const Real polar = axes[0] * fresh_initial_radius;
         const Real equatorial = axes[1] * fresh_initial_radius;
