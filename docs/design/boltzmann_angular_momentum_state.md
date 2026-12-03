@@ -373,6 +373,15 @@ mode.
     0.905: identical to the run without excision up to t = 66 (M_irr at t = 60: 0.7737 vs 0.7743, ext-C2 9.6
     both); the finder accepts nothing after t = 66.31 in either run (iteration_limit, pointwise_expansion,
     underresolved_surface), so its late C-norm2 (227 at t = 100) is a whole-domain sum. Not explained.
+    0.94, 0.96 (same deck, 2026-12-03): no surface accepted in 568 / 486 searches (iteration_limit,
+    meridional_stagnation), so the excision never acts (excised_Jz = 0); wall limit at t = 83.8 / 78.3, no
+    abort. Minimum lapse 0.072 (t = 34.3) / 0.086 (t = 24.0), then recovering to 0.65-0.85; centroid
+    <sqrt(g_phiphi)>_E minimum 1.05 / 1.08 at t = 16.8, then monotonically outward from t ~ 41 to 29.1 /
+    28.3 at the end, at d<R>/dt = 0.79 for t > 70. Dispersal by the user's rule (no accepted surface);
+    the bracket of the threshold on this deck is 0.92 < J/M^2 < 0.94. J budget 2.1e-14 / 1.9e-14.
+    Flags: photon_E falls from 1.000 to 0.78 / 0.80 with escaped_E = 0 (redshift-dependent sum, not a
+    conserved quantity, but the 13 % overshoot at t = 32 in 0.94 is not explained); whole-domain C-norm2
+    grows to 2.5e4 / 3.1e4 after t ~ 65 while only 8 levels are ever used.
 * `boltzmann_bins` writes the state as stored, labelled k_<n> in K mode (f_<n> in energy mode), so the
   output records the mode.
 
