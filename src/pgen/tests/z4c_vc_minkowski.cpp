@@ -82,11 +82,15 @@ void ProblemGenerator::BoltzmannPhotons(ParameterInput *pin, const bool restart)
     user_ref_func = [](MeshBlockPack *blocks) {
       if (!blocks->pboltzmann->refine_alone) blocks->pz4c->pamr->Refine(blocks);
       blocks->pboltzmann->FlagRefinement();
+      if (!blocks->pboltzmann->refine_alone) blocks->pz4c->pamr->LimitByHorizonSize(blocks);
     };
   else if (pmy_mesh_->adaptive && pack->pz4c &&
            pin->GetString("problem", "pgen_name") == "photon_torus" &&
            pin->DoesParameterExist("z4c_amr", "method"))
-    user_ref_func = [](MeshBlockPack *blocks) { blocks->pz4c->pamr->Refine(blocks); };
+    user_ref_func = [](MeshBlockPack *blocks) {
+      blocks->pz4c->pamr->Refine(blocks);
+      blocks->pz4c->pamr->LimitByHorizonSize(blocks);
+    };
   user_hist_func = boltzmann::RingHistory;
   if (restart) return;
   const auto name = pin->GetString("problem", "pgen_name");

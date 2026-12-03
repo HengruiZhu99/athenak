@@ -60,6 +60,9 @@ class Z4c_AMR {
   ~Z4c_AMR() noexcept = default;
 
   void Refine(MeshBlockPack *pmbp);             // call the AMR method
+  //! Last pass over the flags of every criterion: once a Cartoon horizon is accepted,
+  //! cells need not be finer than its minimum radius / horizon_cells_max.
+  void LimitByHorizonSize(MeshBlockPack *pmbp);
   void RefineTracker(MeshBlockPack *pmbp);      // Refine based on trackers
   void RefineChiMin(MeshBlockPack *pmbp);       // Refine based on min{chi}
   void RefineDchiMax(MeshBlockPack *pmbp);      // Refine based on max{dchi}
@@ -80,6 +83,20 @@ class Z4c_AMR {
   // chi_truncation ignores points with r < horizon_mask_scale * R(theta) of the accepted
   // Cartoon surface(s); 0 (key absent) keeps every point.
   Real horizon_mask_scale = 0.0;
+  // With an accepted surface of minimum radius r: no block refines to cells below
+  // r / horizon_cells_max, and blocks with cells below half of that are released.
+  // 0 (key absent): no limit.
+  Real horizon_cells_max = 0.0;
+  // Deep-level gate of chi_truncation (key deep_level absent: none). With
+  // S = h |grad ln chi| maximised over the block's points with chi >= deep_chi_min outside
+  // the horizon mask: a block at level >= deep_level refines only if S > deep_log_gradient,
+  // and a block above deep_level is released when S < 0.4 deep_log_gradient. S halves on
+  // refinement, so the levels above deep_level follow the size of the smallest structure
+  // (about 1 / deep_log_gradient cells per scale length of chi) and stay unused when
+  // that structure is already resolved at deep_level.
+  int deep_level = -1;
+  Real deep_log_gradient = 0.2;
+  Real deep_chi_min = 0.0625;
   Real chi_error_bootstrap_threshold = 0.0;
   Real chi_error_bootstrap_derefine = 0.25;
   Real chi_error_length = 1.0;  // fixed physical normalization length

@@ -127,6 +127,24 @@ Z4c_AMR::Z4c_AMR(ParameterInput *pin) {
               << dchi_derefine_factor << " parent_factor=" << parent_factor << std::endl;
     chi_error_start_time = pin->GetOrAddReal("z4c_amr", "chi_error_start_time", 0.0);
     // Read only when present, so that decks without the key keep their parameter dump.
+    if (pin->DoesParameterExist("z4c_amr", "deep_level")) {
+      deep_level = pin->GetInteger("z4c_amr", "deep_level");
+      deep_log_gradient = pin->GetOrAddReal("z4c_amr", "deep_log_gradient", 0.2);
+      deep_chi_min = pin->GetOrAddReal("z4c_amr", "deep_chi_min", 0.0625);
+      if (!(deep_log_gradient > 0.0) || !std::isfinite(deep_log_gradient) ||
+          !(deep_chi_min >= 0.0) || !std::isfinite(deep_chi_min)) {
+        std::cerr << "<z4c_amr>/deep_log_gradient must be positive and deep_chi_min "
+                     "non-negative" << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+    }
+    if (pin->DoesParameterExist("z4c_amr", "horizon_cells_max")) {
+      horizon_cells_max = pin->GetReal("z4c_amr", "horizon_cells_max");
+      if (!std::isfinite(horizon_cells_max) || horizon_cells_max < 0.0) {
+        std::cerr << "<z4c_amr>/horizon_cells_max must be >= 0" << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+    }
     if (pin->DoesParameterExist("z4c_amr", "horizon_mask_scale")) {
       horizon_mask_scale = pin->GetReal("z4c_amr", "horizon_mask_scale");
       if (!std::isfinite(horizon_mask_scale) || horizon_mask_scale < 0.0 ||
@@ -202,6 +220,38 @@ void Z4c_AMR::Refine(MeshBlockPack *pmy_pack) {
     RefineDchiMax(pmy_pack);
   }
   RefineRadii(pmy_pack);
+}
+
+void Z4c_AMR::LimitByHorizonSize(MeshBlockPack *pmbp) {
+  if (!(horizon_cells_max > 0.0) ||
+      pmbp->z4c_symmetry.mode != Z4cSymmetryMode::cartoon_so2) return;
+  const HorizonMask horizon =
+      BuildHorizonMask(pmbp->z4c_restart_state.fastflow, 1.0);
+  if (horizon.nsurface <= 0) return;
+  const auto radius = Kokkos::create_mirror_view_and_copy(HostMemSpace(), horizon.radius);
+  Real smallest = std::numeric_limits<Real>::max();
+  for (int s = 0; s < horizon.nsurface; ++s) {
+    for (int n = 0; n < HorizonMask::kSamples; ++n) {
+      smallest = std::min(smallest, radius(s, n));
+    }
+  }
+  const Real finest = smallest / horizon_cells_max;  // smallest useful cell
+  Mesh *pmesh = pmbp->pmesh;
+  auto &refine_flag = pmesh->pmr->refine_flag;
+  const int mbs = pmesh->gids_eachrank[global_variable::my_rank];
+  const auto &size = pmbp->pmb->mb_size.h_view;
+  refine_flag.template sync<HostMemSpace>();
+  for (int m = 0; m < pmbp->nmb_thispack; ++m) {
+    const Real h = std::min(size(m).dx1, size(m).dx2);
+    int &flag = refine_flag.h_view(m + mbs);
+    if (h < 0.5 * finest) {
+      flag = -1;
+    } else if (flag == 1 && 0.5 * h < finest) {
+      flag = 0;
+    }
+  }
+  refine_flag.template modify<HostMemSpace>();
+  refine_flag.template sync<DevExeSpace>();
 }
 
 // refine region within a certain distance from each compact object
@@ -497,8 +547,44 @@ void Z4c_AMR::RefineDchiMaxImpl(MeshBlockPack *pmbp) {
   refine_flag.template sync<HostMemSpace>();
 
   // Honor the Z4c-specific cap as well as AthenaK's mesh-tree num_levels cap.
+  // Deep-level gate: see deep_level in the header.
+  DvceArray1D<Real> block_scale("Z4c deep-level scale", nmb);
+  const bool gated = truncation && deep_level >= 0;
+  if (gated) {
+    const Real chi_min = deep_chi_min;
+    Kokkos::parallel_for(
+        "Z4c_AMR::DeepScale", Kokkos::RangePolicy<DevExeSpace>(0, nmb),
+        KOKKOS_LAMBDA(const int m) {
+          Real largest = 0.0;
+          for (int k = ks; k < ks + nx3; ++k) {
+            for (int j = js; j < js + nx2; ++j) {
+              for (int i = is; i < is + nx1; ++i) {
+                const Real chi = u0(m, I_Z4C_CHI, k, j, i);
+                if (!(chi >= chi_min) || !(chi > 0.0)) continue;
+                if (horizon.nsurface > 0 &&
+                    horizon.Inside(
+                        sizes(m).x1min + (i - is + cell_offset) * sizes(m).dx1,
+                        sizes(m).x2min + (j - js + cell_offset) * sizes(m).dx2)) continue;
+                const Real d1 = u0(m, I_Z4C_CHI, k, j, i + 1) - u0(m, I_Z4C_CHI, k, j, i - 1);
+                const Real d2 = u0(m, I_Z4C_CHI, k, j + 1, i) - u0(m, I_Z4C_CHI, k, j - 1, i);
+                largest = fmax(largest, sqrt(d1 * d1 + d2 * d2) / (2.0 * chi));
+              }
+            }
+          }
+          block_scale(m) = largest;
+        });
+  }
+  const auto host_scale =
+      Kokkos::create_mirror_view_and_copy(HostMemSpace(), block_scale);
   for (int m = 0; m < nmb; ++m) {
     int level = pmesh->lloc_eachmb[m + mbs].level - root_lev;
+    if (gated) {
+      int &flag = refine_flag.h_view(m + mbs);
+      if (level >= deep_level && flag == 1 && !(host_scale(m) > deep_log_gradient)) {
+        flag = 0;
+      }
+      if (level > deep_level && host_scale(m) < 0.4 * deep_log_gradient) flag = -1;
+    }
     if (level > max_ref_lev) {
       refine_flag.h_view(m + mbs) = -1;
     } else if (level == max_ref_lev && refine_flag.h_view(m + mbs) == 1) {
