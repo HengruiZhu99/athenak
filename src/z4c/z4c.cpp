@@ -35,6 +35,7 @@
 #include "z4c/z4c_vertex_topology.hpp"
 #include "z4c/z4c_amr.hpp"
 #include "z4c/z4c_symmetry.hpp"
+#include "z4c/horizon_mask.hpp"
 #include "z4c/state_admissibility.hpp"
 #include "coordinates/adm.hpp"
 #include "utils/cart_grid.hpp"
@@ -377,6 +378,8 @@ Z4c::Z4c(MeshBlockPack *ppack, ParameterInput *pin) :
     std::exit(EXIT_FAILURE);
   }
   // Read only when present, so that decks without the key keep their parameter dump.
+  if (pin->DoesParameterExist("z4c", "lapse_sign_horizon_scale"))
+    opt.lapse_sign_horizon_scale = pin->GetReal("z4c", "lapse_sign_horizon_scale");
   opt.history_constraint_exterior =
       pin->DoesParameterExist("z4c", "history_constraint_exterior") &&
       pin->GetBoolean("z4c", "history_constraint_exterior");
@@ -837,6 +840,13 @@ void Z4c::CheckStateAdmissibility(Driver *driver, const int stage,
   const bool require_positive_lapse = !opt.lapse_shock_avoiding;
   constexpr unsigned long long kNoFailure =
       std::numeric_limits<unsigned long long>::max();
+  // Inside the deep interior of the accepted horizon the collapsed lapse may cross zero.
+  HorizonMask deep;
+  if (opt.lapse_sign_horizon_scale > 0.0)
+    deep = BuildHorizonMask(pmy_pack->z4c_restart_state.fastflow,
+                            opt.lapse_sign_horizon_scale);
+  const auto sizes = pmy_pack->pmb->mb_size.d_view;
+  const int layout_is = layout.is, layout_js = layout.js;
   Kokkos::View<unsigned long long *> first_key("z4c first inadmissible key", 1);
   Kokkos::deep_copy(first_key, kNoFailure);
   par_for("z4c state admissibility", DevExeSpace(), 0, nmb - 1,
@@ -846,7 +856,11 @@ void Z4c::CheckStateAdmissibility(Driver *driver, const int stage,
         for (int variable = 0; variable < nz4c; ++variable) {
           values[variable] = state(m, variable, k, j, i);
         }
-        if (EvaluateZ4cState(values, nz4c, require_positive_lapse).reason ==
+        const bool sign = require_positive_lapse &&
+            !(deep.nsurface > 0 &&
+              deep.Inside(sizes(m).x1min + (i - layout_is) * sizes(m).dx1,
+                          sizes(m).x2min + (j - layout_js) * sizes(m).dx2));
+        if (EvaluateZ4cState(values, nz4c, sign).reason ==
             Z4cStateFailureReason::valid) return;
         const unsigned long long ordinal =
             (static_cast<unsigned long long>(k - ks) * nx2 + (j - js)) * nx1 +

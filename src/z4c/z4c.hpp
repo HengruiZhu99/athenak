@@ -265,6 +265,9 @@ class Z4c {
     // Append constraint sums over the points outside the accepted apparent horizon
     // (Cartoon finder) to the Z4c history. Default off: the history is unchanged.
     bool history_constraint_exterior;
+    // The state check does not require a positive lapse at r < scale * R(theta) of the
+    // accepted Cartoon surface (0: required everywhere, the default).
+    Real lapse_sign_horizon_scale = 0.0;
     // Default-off, fail-visible stage diagnostics for bounded instability audits.
     bool rhs_stage_diagnostics;
     Real rhs_stage_diagnostics_start_time;
