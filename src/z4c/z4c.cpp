@@ -255,6 +255,9 @@ Z4c::Z4c(MeshBlockPack *ppack, ParameterInput *pin) :
   opt.chi_div_floor = pin->GetOrAddReal("z4c", "chi_div_floor", -1000.0);
   opt.chi_min_floor = pin->GetOrAddReal("z4c", "chi_min_floor", 1e-12);
   opt.floor_chi = pin->GetOrAddBoolean("z4c", "floor_chi", false);
+  if (pin->DoesParameterExist("z4c", "lapse_min_floor"))
+    opt.lapse_min_floor = pin->GetReal("z4c", "lapse_min_floor");
+  opt.floor_state = opt.floor_chi || opt.lapse_min_floor > 0.0;
   opt.diss = pin->GetOrAddReal("z4c", "diss", 0.0);
   // Preserve legacy parameter/output bytes unless the new runtime family is
   // explicitly opted into by the input deck.  Athena command-line overrides

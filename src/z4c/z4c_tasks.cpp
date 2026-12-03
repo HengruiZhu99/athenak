@@ -81,7 +81,7 @@ void Z4c::QueueZ4cTasks() {
                  {Z4c_SomBC},{MHD_EField, Boltz_Flux});
   const bool vertex_centered =
       layout.centering == Z4cGridCentering::vertex;
-  if (pmy_pack->pz4c->opt.floor_chi) {
+  if (pmy_pack->pz4c->opt.floor_state) {
     pnr->QueueTask(&Z4c::Z4cFloorChi, this, Z4c_ChiFloor, "Z4c_ChiFloor", Task_Run,
                    {Z4c_ExplRK});
   }
@@ -90,11 +90,11 @@ void Z4c::QueueZ4cTasks() {
     // stage boundary state.  The accepted final stage is projected and rebuilt
     // once more by FinalizeVertexAcceptedState below.
     pnr->QueueTask(&Z4c::RestrictU, this, Z4c_RestU, "Z4c_RestU", Task_Run,
-                   pmy_pack->pz4c->opt.floor_chi
+                   pmy_pack->pz4c->opt.floor_state
                        ? std::vector<TaskName>{Z4c_ChiFloor}
                        : std::vector<TaskName>{Z4c_ExplRK});
   } else {
-    if (pmy_pack->pz4c->opt.floor_chi) {
+    if (pmy_pack->pz4c->opt.floor_state) {
       pnr->QueueTask(&Z4c::EnforceAlgConstr, this, Z4c_AlgC, "Z4c_AlgC",
                      Task_Run, {Z4c_ChiFloor});
     } else {
@@ -796,22 +796,26 @@ TaskStatus Z4c::CCEDump(Driver *pdrive, int stage) {
 //! \fn void Z4c:Z4cFloorChi
 //! \brief Floor chi, to prevent negative propagation.
 TaskStatus Z4c::Z4cFloorChi(Driver *pdrive, int stage) {
-  auto &indcs = pmy_pack->pmesh->mb_indcs;
-  int &is = indcs.is; int &ie = indcs.ie;
-  int &js = indcs.js; int &je = indcs.je;
-  int &ks = indcs.ks; int &ke = indcs.ke;
+  // Evolved active points of the layout (cells, or vertices on the native VC grid).
+  const int is = layout.is, ie = layout.ie;
+  const int js = layout.js, je = layout.je;
+  const int ks = layout.ks, ke = layout.ke;
 
   int nmb = pmy_pack->nmb_thispack;
 
   auto &z4c = pmy_pack->pz4c->z4c;
-  auto &opt = pmy_pack->pz4c->opt;
+  const bool floor_chi = opt.floor_chi;
+  const Real chi_floor = opt.chi_min_floor, lapse_floor = opt.lapse_min_floor;
 
   par_for("z4c_floor_chi",DevExeSpace(),0,nmb-1,ks,ke,js,je,is,ie,
   KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
     Real chi = z4c.chi(m,k,j,i);
 
-    if (!Kokkos::isfinite(chi) || chi < opt.chi_min_floor) {
-      z4c.chi(m,k,j,i) = opt.chi_min_floor;
+    if (floor_chi && (!Kokkos::isfinite(chi) || chi < chi_floor)) {
+      z4c.chi(m,k,j,i) = chi_floor;
+    }
+    if (lapse_floor > 0.0 && z4c.alpha(m,k,j,i) < lapse_floor) {
+      z4c.alpha(m,k,j,i) = lapse_floor;
     }
   });
 

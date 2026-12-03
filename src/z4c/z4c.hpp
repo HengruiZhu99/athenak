@@ -235,6 +235,10 @@ class Z4c {
     Real chi_div_floor;
     Real chi_min_floor;   // minimum of chi, only used in slow-start-lapse
     bool floor_chi;       // used as a safe guard after RK update
+    // <z4c>/lapse_min_floor (read only if present, > 0): the lapse is floored at this
+    // value in the same pass after each RK update.
+    Real lapse_min_floor = 0.0;
+    bool floor_state = false;  // floor_chi or a lapse floor: queue the floor task
     // where a square root is necessary.
     Real diss;            // amount of numerical dissipation
     Real eps_floor;       // a small number O(10^-12)
