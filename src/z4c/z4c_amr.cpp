@@ -145,6 +145,17 @@ Z4c_AMR::Z4c_AMR(ParameterInput *pin) {
         std::exit(EXIT_FAILURE);
       }
     }
+    if (pin->DoesParameterExist("z4c_amr", "horizon_cells_min")) {
+      horizon_cells_min = pin->GetReal("z4c_amr", "horizon_cells_min");
+      horizon_cells_reach = pin->GetOrAddReal("z4c_amr", "horizon_cells_reach", 1.5);
+      if (!std::isfinite(horizon_cells_min) || horizon_cells_min < 0.0 ||
+          !std::isfinite(horizon_cells_reach) || horizon_cells_reach < 1.0 ||
+          (horizon_cells_max > 0.0 && horizon_cells_max < 2.0 * horizon_cells_min)) {
+        std::cerr << "<z4c_amr>/horizon_cells_min must be >= 0 and at most half of "
+                  << "horizon_cells_max, horizon_cells_reach >= 1" << std::endl;
+        std::exit(EXIT_FAILURE);
+      }
+    }
     if (pin->DoesParameterExist("z4c_amr", "horizon_mask_scale")) {
       horizon_mask_scale = pin->GetReal("z4c_amr", "horizon_mask_scale");
       if (!std::isfinite(horizon_mask_scale) || horizon_mask_scale < 0.0 ||
@@ -223,19 +234,32 @@ void Z4c_AMR::Refine(MeshBlockPack *pmy_pack) {
 }
 
 void Z4c_AMR::LimitByHorizonSize(MeshBlockPack *pmbp) {
-  if (!(horizon_cells_max > 0.0) ||
+  if (!(horizon_cells_max > 0.0 || horizon_cells_min > 0.0) ||
       pmbp->z4c_symmetry.mode != Z4cSymmetryMode::cartoon_so2) return;
   const HorizonMask horizon =
       BuildHorizonMask(pmbp->z4c_restart_state.fastflow, 1.0);
-  if (horizon.nsurface <= 0) return;
-  const auto radius = Kokkos::create_mirror_view_and_copy(HostMemSpace(), horizon.radius);
   Real smallest = std::numeric_limits<Real>::max();
-  for (int s = 0; s < horizon.nsurface; ++s) {
-    for (int n = 0; n < HorizonMask::kSamples; ++n) {
-      smallest = std::min(smallest, radius(s, n));
+  if (horizon.nsurface > 0) {
+    const auto radius =
+        Kokkos::create_mirror_view_and_copy(HostMemSpace(), horizon.radius);
+    const auto center =
+        Kokkos::create_mirror_view_and_copy(HostMemSpace(), horizon.center);
+    kept_surfaces = std::min(horizon.nsurface, 2);
+    for (int s = 0; s < kept_surfaces; ++s) {
+      kept_center[s] = center(s);
+      kept_smallest[s] = std::numeric_limits<Real>::max();
+      kept_largest[s] = 0.0;
+      for (int n = 0; n < HorizonMask::kSamples; ++n) {
+        kept_smallest[s] = std::min(kept_smallest[s], radius(s, n));
+        kept_largest[s] = std::max(kept_largest[s], radius(s, n));
+      }
+      smallest = std::min(smallest, kept_smallest[s]);
     }
   }
-  const Real finest = smallest / horizon_cells_max;  // smallest useful cell
+  const bool cap = horizon_cells_max > 0.0 && horizon.nsurface > 0;
+  const bool floor = horizon_cells_min > 0.0 && kept_surfaces > 0;
+  if (!cap && !floor) return;
+  const Real finest = cap ? smallest / horizon_cells_max : 0.0;  // smallest useful cell
   Mesh *pmesh = pmbp->pmesh;
   auto &refine_flag = pmesh->pmr->refine_flag;
   const int mbs = pmesh->gids_eachrank[global_variable::my_rank];
@@ -244,10 +268,27 @@ void Z4c_AMR::LimitByHorizonSize(MeshBlockPack *pmbp) {
   for (int m = 0; m < pmbp->nmb_thispack; ++m) {
     const Real h = std::min(size(m).dx1, size(m).dx2);
     int &flag = refine_flag.h_view(m + mbs);
-    if (h < 0.5 * finest) {
-      flag = -1;
-    } else if (flag == 1 && 0.5 * h < finest) {
-      flag = 0;
+    if (cap) {
+      if (h < 0.5 * finest) {
+        flag = -1;
+      } else if (flag == 1 && 0.5 * h < finest) {
+        flag = 0;
+      }
+    }
+    if (!floor) continue;
+    for (int s = 0; s < kept_surfaces; ++s) {
+      // Distance from (0, z_c) to the block (the half-plane rho >= 0 holds the block).
+      const Real drho = std::max(size(m).x1min, 0.0);
+      const Real dz = std::max({size(m).x2min - kept_center[s],
+                                kept_center[s] - size(m).x2max, 0.0});
+      if (std::hypot(drho, dz) > horizon_cells_reach * kept_largest[s]) continue;
+      const Real coarsest = kept_smallest[s] / horizon_cells_min;
+      const int level = pmesh->lloc_eachmb[m + mbs].level - pmesh->root_level;
+      if (h > coarsest) {
+        flag = level < max_ref_lev ? 1 : std::max(flag, 0);
+      } else if (2.0 * h > coarsest) {
+        flag = std::max(flag, 0);
+      }
     }
   }
   refine_flag.template modify<HostMemSpace>();

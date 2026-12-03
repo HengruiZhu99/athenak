@@ -382,6 +382,43 @@ mode.
     Flags: photon_E falls from 1.000 to 0.78 / 0.80 with escaped_E = 0 (redshift-dependent sum, not a
     conserved quantity, but the 13 % overshoot at t = 32 in 0.94 is not explained); whole-domain C-norm2
     grows to 2.5e4 / 3.1e4 after t ~ 65 while only 8 levels are ever used.
+* Horizon resolution floor, `<z4c_amr>/horizon_cells_min = N` (opt-in; `horizon_cells_reach`, default 1.5):
+  with an accepted Cartoon surface of minimum radius r and maximum radius R, every block within reach * R of
+  its centre refines while its cells exceed r / N and is not released while its parent's would. Applied in
+  `LimitByHorizonSize` after every other criterion (overrides the horizon mask, the deep-level gate and the
+  photon criteria); needs horizon_cells_max >= 2 N. The last accepted surface is kept in the Z4c_AMR object
+  when later searches are rejected (not restarted). Note: every other horizon-based rule (photon excision,
+  lapse-sign waiver, exterior sums, photon_Jext, the mask and the cap) follows the latest search only and
+  switches off at a rejected search.
+  Gauge of these runs, for reference: d_t alpha = beta.grad alpha - 2 alpha Khat + chi div B (1+log with the
+  telegraph field B_a, tau = kappa = 0.1, fixed prescription); d_t beta^a = Gamtilde^a + beta.grad beta^a -
+  0.4 beta^a (integrated Gamma-driver).
+  Results 2026-12-03 (tree source-h10; decks `narrow_amr16_h10.in` = exc + horizon_cells_min = 10, and
+  `narrow_amr16_h10g.in` = that + deep_log_gradient 0.2 -> 0.1; 30 min wall limit each):
+  - Diagnosis of 0.905 (level 8, dx = 1/32): the finder converges at every search after t = 66.3 (direct
+    residual 3e-4) but the surface fails `pointwise_expansion`, later `underresolved_surface` (r_min < 2 dx).
+    r_min / dx = 4.8 at the first find, 3.5 at t = 70, 1.9 at t = 80; M_irr 0.783 -> 0.598 (t = 100).
+    0.88 and 0.90 start at 5.1 / 4.7 cells but grow to 10 by t = 50 / 85 with M_irr rising.
+  - 0.905, floor only (h10): level 9 at t = 57.75, level 10 at t = 63.0; r_min / dx 10.5-19.1 from t = 60;
+    every search accepted t = 58-71, 381 of 665 in all, last at t = 79.9 (run ends t = 81.5). The surface
+    still shrinks: r_min 0.165 -> 0.081, M_irr 0.783 -> 0.665. So the M_irr decline is NOT cured by
+    resolving the horizon after it forms, and searches are still rejected at 10-13 cells after t = 72.
+  - 0.905, floor + gate 0.1 (h10g): level 9 from t = 22.25 (before any horizon). First find t = 61.05 (was
+    54.95) at 7.0 cells, M_irr 0.608, 354 of 355 searches accepted; M_irr rises to 0.821 (t = 70) then falls
+    to 0.689 (t = 85.1); r_min / dx 15-32; ext-C2 0.63 -> 0.12. The outcome depends on the resolution
+    before formation: level 8 is not converged for this member.
+  - 0.88, floor + gate 0.1: level 9 from t = 21.75, level 10 for t = 41.75-45.5; first find t = 41.43 (was
+    42.99) at 6.5 cells; 618 of 618 accepted; r_min / dx 11.3-12.5 after t = 46; M_irr 0.757 -> 0.786
+    (t = 74.8), monotonic, against 0.790 -> 0.829 at level 8 (5 % apart at t = 75); C-norm2 0.007-0.010
+    (0.024 at level 8). Cost: t = 74.75 in 30 min against t = 100 in 19 min (2.4 x).
+  - Bisection with `narrow_amr16_exc.in`: 0.935 disperses (no accepted surface, lapse back to 0.71, centroid
+    26.6 at t = 82). 0.925 (t = 60.3 at the wall limit) and 0.93 (`invalid Boltzmann spatial metric` at
+    t = 53.5) have no accepted surface (2139 / 939 searches, iteration_limit) while the minimum lapse falls
+    to 0.011 / 0.020 and levels 10 / 11 are in use, with the centroid moving out (5.6 / 4.1): unclassified.
+    A fixed `refined_region` at level 9 is released by the adaptive mesh (run amr16zl9 stayed at level 8).
+  - Not explained: the fall of M_irr after its peak (0.905 h10g: -16 %; 0.91: -6 %; 0.905 h10: from the
+    first find), whether the finder follows an inner surface, and whether 0.925 / 0.93 hold a small horizon
+    the seeds (1.2, 4.8) miss.
 * `boltzmann_bins` writes the state as stored, labelled k_<n> in K mode (f_<n> in energy mode), so the
   output records the mode.
 

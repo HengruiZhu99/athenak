@@ -87,6 +87,16 @@ class Z4c_AMR {
   // r / horizon_cells_max, and blocks with cells below half of that are released.
   // 0 (key absent): no limit.
   Real horizon_cells_max = 0.0;
+  // With an accepted surface of minimum radius r and maximum radius R about (0, z_c): every
+  // block within horizon_cells_reach R of (0, z_c) refines while its cells exceed
+  // r / horizon_cells_min, and is not released while its parent's would. The last accepted
+  // surface is kept when later searches are rejected (a horizon does not disappear; the
+  // record is not restarted). Overrides the masks and gates above. 0 (key absent): off.
+  // Needs horizon_cells_max >= 2 horizon_cells_min when both are set.
+  Real horizon_cells_min = 0.0;
+  Real horizon_cells_reach = 1.5;
+  int kept_surfaces = 0;
+  Real kept_center[2] = {0.0, 0.0}, kept_smallest[2] = {0.0, 0.0}, kept_largest[2] = {0.0, 0.0};
   // Deep-level gate of chi_truncation (key deep_level absent: none). With
   // S = h |grad ln chi| maximised over the block's points with chi >= deep_chi_min outside
   // the horizon mask: a block at level >= deep_level refines only if S > deep_log_gradient,
