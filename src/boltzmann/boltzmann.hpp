@@ -2,6 +2,7 @@
 #define BOLTZMANN_BOLTZMANN_HPP_
 #include <vector>
 
+#include "z4c/horizon_mask.hpp"
 #include "boltzmann/angular_momentum.hpp"
 #include "boltzmann/geometry.hpp"
 #include "boltzmann/momentum_map.hpp"
@@ -171,6 +172,19 @@ class Boltzmann {
   // energy-weighted g_phiphi sums to the photon history.
   Real refine_horizon_scale = 0;
   bool history_centroid = false;
+  // <boltzmann>/excise_horizon_scale: photon excision. Cells with r < scale * R(theta)
+  // of the accepted horizon hold no photons and see flat space (so no frame is built
+  // from the metric near the puncture). The mask is fixed during a step; what the
+  // excised cells would have received accumulates in excised_j (angular-momentum
+  // state: photon_Jz + escaped_Jz + excised_Jz is constant to rounding).
+  // excise_test_radius (> 0) replaces the horizon by a sphere about the origin (tests).
+  Real excise_scale = 0, excise_test_radius = 0, excised_j = 0, excised_old = 0;
+  z4c::HorizonMask excision;
+  z4c::HorizonMask ExcisionMask() const {
+    return excise_test_radius > 0
+               ? z4c::BuildSphereMask(excise_scale * excise_test_radius)
+               : z4c::BuildHorizonMask(pack->z4c_restart_state.fastflow, excise_scale);
+  }
   void FlagRefinement() const;
   void FlagEnergy() const;
   void FlagTruncation() const;

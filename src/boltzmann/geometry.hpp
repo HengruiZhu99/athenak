@@ -9,7 +9,14 @@
 namespace boltzmann {
 struct Frame {
   Real co[3][3]{}, inverse[3][3]{}, volume{};
-  KOKKOS_INLINE_FUNCTION void Set(const Real g[3][3]) {
+  // flat: orthonormal coordinate frame without reading g (photon excision region).
+  KOKKOS_INLINE_FUNCTION void Set(const Real g[3][3], const bool flat = false) {
+    if (flat) {
+      for (int a = 0; a < 3; ++a)
+        for (int c = 0; c < 3; ++c) co[a][c] = inverse[a][c] = (a == c);
+      volume = 1;
+      return;
+    }
     // Reverse Cholesky g=C C^T. The last frame vector is the axial Killing
     // vector divided by its norm, including in a non-diagonal spatial metric.
     for (int a = 2; a >= 0; --a) {
@@ -43,7 +50,13 @@ struct Geometry {
 
   template <class AdmFields>
   KOKKOS_INLINE_FUNCTION void Set(const AdmFields& adm, int m, int j, int i, Real rho, Real dr,
-                                  Real dz, bool fourth = false) {
+                                  Real dz, bool fourth = false, bool flat = false) {
+    if (flat) {  // photon excision region: flat space, all rates vanish
+      *this = Geometry{};
+      alpha = 1;
+      frame.Set(nullptr, true);
+      return;
+    }
     const Real scale[3] = {1, 1, rho};
     Real g[3][3], gt[3][3];
     alpha = adm.alpha(m, 0, j, i);

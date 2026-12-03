@@ -93,6 +93,8 @@ void Boltzmann::FormSmoothWeight() {
   const auto ratio_table = weight_ratio;
   const int ni = u.extent_int(4);
   const auto flags = pack->pmb->mb_bcs.d_view;
+  const auto cut = excision;
+  const auto sz = pack->pmb->mb_size.d_view;
   par_for(
       "angular momentum smooth weight", DevExeSpace(), 0, pack->nmb_thispack - 1, 0, nmu - 1,
       b.js - 2, b.je + 2, 0, ni - 1, KOKKOS_LAMBDA(int m, int band, int j, int i) {
@@ -106,6 +108,9 @@ void Boltzmann::FormSmoothWeight() {
         auto point = [&](int jj, int column) {
           const int ii = axis && column < b.is ? 2 * b.is - 1 - column : column;
           const Real ratio = mapped ? ratio_table(m, band, 0, jj, ii) : 1;
+          // Photon excision region: the flat frame's sqrt(g_yy) = 1.
+          if (cut.Inside(sz(m).x1min + (ii - b.is + 0.5) * sz(m).dx1,
+                         sz(m).x2min + (jj - b.js + 0.5) * sz(m).dx2)) return ratio;
           return ratio * sqrt(adm.g_dd(m, 2, 2, 0, jj, ii));
         };
         // The outermost ghost column uses the second difference one cell inward.

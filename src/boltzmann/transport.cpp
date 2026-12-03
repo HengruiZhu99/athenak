@@ -37,6 +37,7 @@ TaskStatus Boltzmann::Fluxes(Driver* driver, int stage) {
   const auto state = u, angular1 = angular_mu, angular2 = angular_psi, q = source;
   const int hemisphere = nmu_half, sectors = npsi, count = nang, blocks = pack->nmb_thispack;
   const Real dm = dmu, dp = dpsi, start = mu_min;
+  const auto cut = excision;
   for (int d = 0; d < 2; ++d) {
     const int di = d == 0, dj = d == 1;
     const auto face = d == 0 ? flux.x1f : flux.x2f;
@@ -50,11 +51,13 @@ TaskStatus Boltzmann::Fluxes(Driver* driver, int stage) {
               metric[a][c] = 0.5 * (native.g_dd(m, a, c, 0, j, i) +
                                     native.g_dd(m, a, c, 0, j + di, i + dj));
             }
+          const bool flat = cut.Inside(sz(m).x1min + (i - b.is + 0.5 * dj) * sz(m).dx1,
+                                       sz(m).x2min + (j - b.js + 0.5 * di) * sz(m).dx2);
           Frame frame{};
-          frame.Set(metric);
-          const Real alpha =
+          frame.Set(metric, flat);
+          const Real alpha = flat ? 1 :
               0.5 * (native.alpha(m, 0, j, i) + native.alpha(m, 0, j + di, i + dj));
-          const Real beta =
+          const Real beta = flat ? 0 :
               0.5 * (native.beta_u(m, d, 0, j, i) + native.beta_u(m, d, 0, j + di, i + dj));
           auto& f = faces(m, d, j, i);
           f.minus_shift = axis ? 0 : -beta;
@@ -130,7 +133,35 @@ TaskStatus Boltzmann::Update(Driver* driver, int stage) {
   const Real dm = dmu, dp = dpsi;
   const Real dt = pack->pmesh->dt * driver->beta[stage - 1];
   const Real g0 = driver->gam0[stage - 1], g1 = driver->gam1[stage - 1];
+  // Photon excision: cells inside the mask hold nothing at any stage, and what the
+  // update would deposit there is accumulated like the boundary outflow.
+  const auto cut = excision;
+  const bool excise = cut.nsurface > 0;
+  const bool signed_state = conserve_j;
+  const int half = nmu_half;
+  const Real first_mu = mu_min;
+  const Real cell_angle = 2 * M_PI * dm * dp *
+      (pack->pmesh->mesh_bcs[BoundaryFace::inner_x2] == BoundaryFlag::reflect ? 2 : 1);
+  if (stage == 1 && excise) {
+    // Cells that entered the mask since the last step give up their content.
+    Real removed = 0;
+    Kokkos::parallel_reduce(
+        "boltzmann excise new cells",
+        Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>>(
+            {0, 0, b.js, b.is}, {blocks, count, b.je + 1, b.ie + 1}),
+        KOKKOS_LAMBDA(int m, int n, int j, int i, Real& sum) {
+          const auto& s = sz(m);
+          if (!cut.Inside(s.x1min + (i - b.is + 0.5) * s.dx1,
+                          s.x2min + (j - b.js + 0.5) * s.dx2)) return;
+          if (signed_state)
+            sum += angular_momentum::BandSign(n / sectors, half, first_mu) *
+                   state(m, n, 0, j, i) * s.dx1 * s.dx2;
+          state(m, n, 0, j, i) = 0;
+        }, removed);
+    excised_j += cell_angle * removed;
+  }
   if (stage == 1) {
+    excised_old = excised_j;
     Kokkos::deep_copy(DevExeSpace(), old, state);
     budget_old[0] = escaped;
     budget_old[1] = escaped_j;
@@ -141,6 +172,7 @@ TaskStatus Boltzmann::Update(Driver* driver, int stage) {
     budget_old[0] += accumulate * escaped;
     budget_old[1] += accumulate * escaped_j;
     budget_old[2] += accumulate * work;
+    excised_old += accumulate * excised_j;
     par_for(
         "boltzmann saved SSP stage", DevExeSpace(), 0, blocks - 1, 0, count - 1, b.js, b.je,
         b.is, b.ie, KOKKOS_LAMBDA(int m, int n, int j, int i) {
@@ -201,9 +233,35 @@ TaskStatus Boltzmann::Update(Driver* driver, int stage) {
   escaped = g0 * escaped + g1 * budget_old[0] + dt * (copies * energy_flux * solid_angle);
   escaped_j = g0 * escaped_j + g1 * budget_old[1] + dt * (copies * angular_flux * solid_angle);
   work = g0 * work + g1 * budget_old[2] + dt * (copies * source_work * solid_angle);
+  if (excise) {
+    Real deposit = 0;
+    Kokkos::parallel_reduce(
+        "boltzmann excised deposit",
+        Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>>(
+            {0, 0, b.js, b.is}, {blocks, count, b.je + 1, b.ie + 1}),
+        KOKKOS_LAMBDA(int m, int n, int j, int i, Real& sum) {
+          const auto& s = sz(m);
+          if (!signed_state || !cut.Inside(s.x1min + (i - b.is + 0.5) * s.dx1,
+                                           s.x2min + (j - b.js + 0.5) * s.dx2)) return;
+          int band = n / sectors, sector = n % sectors;
+          Real mu_right = band + 1 == bands ? 0 : fm(m, n + sectors, 0, j, i);
+          Real psi_right = fp(m, band * sectors + (sector + 1) % sectors, 0, j, i);
+          const Real rhs = -(fx(m, n, 0, j, i + 1) - fx(m, n, 0, j, i)) / s.dx1 -
+                           (fz(m, n, 0, j + 1, i) - fz(m, n, 0, j, i)) / s.dx2 -
+                           (mu_right - fm(m, n, 0, j, i)) / dm -
+                           (psi_right - fp(m, n, 0, j, i)) / dp;
+          sum += angular_momentum::BandSign(n / sectors, half, first_mu) * rhs * s.dx1 * s.dx2;
+        }, deposit);
+    excised_j = g0 * excised_j + g1 * excised_old + dt * cell_angle * deposit;
+  }
   par_for(
       "boltzmann conservative update", DevExeSpace(), 0, blocks - 1, 0, count - 1, b.js, b.je,
       b.is, b.ie, KOKKOS_LAMBDA(int m, int n, int j, int i) {
+        if (excise && cut.Inside(sz(m).x1min + (i - b.is + 0.5) * sz(m).dx1,
+                                 sz(m).x2min + (j - b.js + 0.5) * sz(m).dx2)) {
+          state(m, n, 0, j, i) = 0;
+          return;
+        }
         int band = n / sectors, sector = n % sectors;
         Real mu_right = band + 1 == bands ? 0 : fm(m, n + sectors, 0, j, i);
         Real psi_right = fp(m, band * sectors + (sector + 1) % sectors, 0, j, i);

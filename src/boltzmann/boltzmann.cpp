@@ -282,6 +282,10 @@ Boltzmann::Boltzmann(MeshBlockPack* pp, ParameterInput* pin)
     refine_error = pin->GetReal("boltzmann", "refine_error");
   if (pin->DoesParameterExist("z4c_amr", "horizon_mask_scale"))
     refine_horizon_scale = pin->GetReal("z4c_amr", "horizon_mask_scale");
+  if (pin->DoesParameterExist("boltzmann", "excise_horizon_scale"))
+    excise_scale = pin->GetReal("boltzmann", "excise_horizon_scale");
+  if (pin->DoesParameterExist("boltzmann", "excise_test_radius"))
+    excise_test_radius = pin->GetReal("boltzmann", "excise_test_radius");
   history_centroid = pin->DoesParameterExist("boltzmann", "history_centroid") &&
                      pin->GetBoolean("boltzmann", "history_centroid");
   if (refine_error > 0) {
@@ -451,6 +455,9 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
                                    5. / 6, 1};
     BuildMap(pack->pmesh->time + (stage > 0 ? fraction[stage] * pack->pmesh->dt : 0));
   }
+  // The excision mask follows the accepted horizon at step boundaries only.
+  if (excise_scale > 0 && stage <= 1 && !accepting_stress)
+    excision = ExcisionMask();
   if (fixed_metric && speed_cache_valid && stage > 0 && stage < driver->nexp_stages)
     return TaskStatus::complete;
   // The energy the moments read, recovered only if u, its ghosts, the map or the metric
@@ -481,13 +488,15 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
   const auto table = map_table;
   const auto sector_means = sector_table;
   const int bands = nmu;
+  const auto cut = excision;
   par_for(
       "boltzmann cell moments", DevExeSpace(), 0, last, b.js - 1, b.je + 1, b.is - 1, b.ie + 1,
       KOKKOS_LAMBDA(int m, int j, int i) {
         const auto& size = sizes(m);
         Real rho = size.x1min + (i - b.is + 0.5) * size.dx1;
         Geometry g{};
-        g.Set(adm, m, j, i, rho, size.dx1, size.dx2, fourth);
+        g.Set(adm, m, j, i, rho, size.dx1, size.dx2, fourth,
+              cut.Inside(rho, size.x2min + (j - b.js + 0.5) * size.dx2));
         geo(m, j, i) = g;
         Real avg[10]{}, energy_sum = 0, compensation = 0;
         for (int band = 0; mapped && band < bands; ++band) {
@@ -650,7 +659,8 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
               metric[a][c] =
                   native(m, adm::ADM::I_ADM_GXX + sym[a][c], 0, j, i);
           Frame frame{};
-          frame.Set(metric);
+          frame.Set(metric, cut.Inside(sizes(m).x1min + (i - v.is) * sizes(m).dx1,
+                                       sizes(m).x2min + (j - v.js) * sizes(m).dx2));
           StoreVertexSource(src, frame, target, m, j, i,
                             sizes(m).x1min == 0 && i == v.is);
         },
@@ -850,6 +860,9 @@ void RingHistory(HistoryData* data, Mesh* mesh) {
   const bool exact_j = matter->conserve_j;
   const int bins = matter->nang, sectors = matter->npsi, hemisphere = matter->nmu_half;
   const Real start = matter->mu_min, domega = matter->dmu * matter->dpsi;
+  // Frames inside the photon excision region are flat (the horizon may be newer than
+  // the mask of the last step).
+  const z4c::HorizonMask hole = matter->ExcisionMask();
   for (int k = 0; k < 3; ++k) {
     Real total = 0;
     Kokkos::parallel_reduce(
@@ -862,7 +875,7 @@ void RingHistory(HistoryData* data, Mesh* mesh) {
           for (int a = 0; a < 3; ++a)
             for (int c = 0; c < 3; ++c) g[a][c] = adm.g_dd(m, a, c, 0, j, i);
           Frame f{};
-          f.Set(g);
+          f.Set(g, hole.Inside(r, sz(m).x2min + (j - b.js + 0.5) * sz(m).dx2));
           if (k == 2) {
             Real z = sz(m).x2min + (j - b.js + 0.5) * sz(m).dx2;
             for (int surface = 0; surface < surfaces; ++surface) {
@@ -915,7 +928,7 @@ void RingHistory(HistoryData* data, Mesh* mesh) {
           for (int a = 0; a < 3; ++a)
             for (int c = 0; c < 3; ++c) g[a][c] = adm.g_dd(m, a, c, 0, j, i);
           Frame f{};
-          f.Set(g);
+          f.Set(g, hole.Inside(r, z));
           const Real weight = 2 * M_PI * r * f.volume * sz(m).dx1 * sz(m).dx2 *
                               moments(m, 6, 0, j, i);
           const Real gpp = r * r * g[1][1];
@@ -933,6 +946,11 @@ void RingHistory(HistoryData* data, Mesh* mesh) {
       data->hdata[data->nhist] = copies * sums[k];
       ++data->nhist;
     }
+  }
+  if (matter->excise_scale > 0) {
+    data->label[data->nhist] = "excised_Jz";
+    data->hdata[data->nhist] = matter->excised_j;
+    ++data->nhist;
   }
 }
 void Boltzmann::FlagRefinement() const {

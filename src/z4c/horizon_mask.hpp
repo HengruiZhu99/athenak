@@ -79,5 +79,17 @@ inline HorizonMask BuildHorizonMask(const Z4cM0FastFlowRestartState &state,
   return mask;
 }
 
+//! Sphere of the given radius about the origin (tests of masked code without a horizon).
+inline HorizonMask BuildSphereMask(const Real radius) {
+  HorizonMask mask;
+  Kokkos::realloc(mask.radius, 1, HorizonMask::kSamples);
+  Kokkos::realloc(mask.center, 1);
+  if (!(radius > 0.0)) return mask;
+  Kokkos::deep_copy(mask.radius, radius);
+  Kokkos::deep_copy(mask.center, 0.0);
+  mask.nsurface = 1;
+  return mask;
+}
+
 }  // namespace z4c
 #endif  // Z4C_HORIZON_MASK_HPP_

@@ -138,6 +138,8 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
       photons->escaped=pin->GetReal("boltzmann_restart","escaped_energy");
       photons->escaped_j=pin->GetReal("boltzmann_restart","escaped_j");
       photons->work=pin->GetReal("boltzmann_restart","metric_work");
+      if (pin->DoesParameterExist("boltzmann_restart","excised_j"))
+        photons->excised_j=pin->GetReal("boltzmann_restart","excised_j");
     }
     photons->LoadMap(pin);
   }

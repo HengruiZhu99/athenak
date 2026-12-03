@@ -220,6 +220,15 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
       out << std::setprecision(std::numeric_limits<Real>::max_digits10) << budgets[i];
       pin->SetString("boltzmann_restart",keys[i],out.str());
     }
+    if (photons->excise_scale > 0) {
+      Real excised = photons->excised_j;
+#if MPI_PARALLEL_ENABLED
+      MPI_Allreduce(MPI_IN_PLACE,&excised,1,MPI_ATHENA_REAL,MPI_SUM,MPI_COMM_WORLD);
+#endif
+      std::ostringstream out;
+      out << std::setprecision(std::numeric_limits<Real>::max_digits10) << excised;
+      pin->SetString("boltzmann_restart","excised_j",out.str());
+    }
     pin->SetInteger("boltzmann_restart","npsi",photons->npsi);
     pin->SetInteger("boltzmann_restart","nmu",photons->nmu);
     pin->SetReal("boltzmann_restart","mu_min",photons->mu_min);

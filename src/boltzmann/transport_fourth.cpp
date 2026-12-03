@@ -119,6 +119,7 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
   Location::value_type every;
   every.val = 0;
   every.loc = 0;
+  const auto cut = excision;
   if (!speed_cache_valid) {
     for (int d = 0; d < 2; ++d) {
       const int di = d == 0, dj = d == 1;
@@ -139,14 +140,17 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
             for (int k = 0; k < 3; ++k)
               for (int l = 0; l < 3; ++l)
                 metric[k][l] = midpoint(A::I_ADM_GXX + sym[k][l]);
+            const bool flat =
+                cut.Inside(sz(m).x1min + (i - b.is + 0.5 * dj) * sz(m).dx1,
+                           sz(m).x2min + (j - b.js + 0.5 * di) * sz(m).dx2);
             Frame frame{};
-            frame.Set(metric);
+            frame.Set(metric, flat);
             const bool axis = di && i == b.is && sz(m).x1min == 0;
             auto& f = faces(m, d, j, i);
-            f.minus_shift = axis ? 0 : -midpoint(A::I_ADM_BETAX + d);
+            f.minus_shift = axis || flat ? 0 : -midpoint(A::I_ADM_BETAX + d);
             for (int k = 0; k < 3; ++k)
-              f.triad[k] =
-                  axis ? 0 : midpoint(A::I_ADM_ALPHA) * frame.inverse[k][d];
+              f.triad[k] = axis ? 0
+                                : (flat ? 1 : midpoint(A::I_ADM_ALPHA)) * frame.inverse[k][d];
             f.killing_norm = (sz(m).x1min + (i - b.is + 0.5 * dj) * sz(m).dx1) *
                              frame.co[2][2];
           });

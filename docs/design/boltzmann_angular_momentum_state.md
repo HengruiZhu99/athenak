@@ -331,6 +331,26 @@ mode.
   excision already removes the whole interior (it removes slightly more volume than the surface mask). That is
   not general: in the 0.91 run the constraint maximum sat inside the surface and was not chi-excised.
   A restart takes the key from a second deck: `-r <rst> -i <file with the z4c key>`.
+* Photon excision, `<boltzmann>/excise_horizon_scale = s` (read only if present; default off, nothing
+  changes): cells whose centre has r < s R(theta) of the accepted Cartoon surface hold no photons, and every
+  frame the solver builds there (cell geometry, face frames of both transport orders, vertex source frame,
+  history frames, the smooth weight's sqrt(g_yy)) is the flat one (alpha = 1, beta = 0, identity triad), so no
+  Cholesky factor is taken of the metric near the puncture. Purpose: the `invalid Boltzmann spatial metric`
+  abort after horizon formation. The mask is rebuilt from the finder state at stage 1 of each step (and in
+  Synchronize) and is fixed during the step. Cells entering the mask are zeroed at stage 1 and their signed
+  content added to excised_j; at every stage the signed update the masked cells would receive is accumulated
+  with the same low-storage recursion as escaped_j, then the cells are set to zero. In K mode
+  photon_Jz + escaped_Jz + excised_Jz is therefore constant to rounding; the history gains a last column
+  excised_Jz and the restart header `boltzmann_restart/excised_j`. In energy mode the cells are zeroed but
+  excised_Jz stays 0 (no exact budget there). The interior J for the horizon spin is then
+  J_0 - escaped_Jz - photon_Jext (the excised part is inside the horizon). The Z4c source inside the mask is
+  zero from then on; this changes the spacetime only inside s R(theta) < R. Not covered: a non-positive metric
+  at a point outside s R(theta), or before the first accepted surface, still aborts.
+  `<boltzmann>/excise_test_radius = a` replaces the surface by a sphere of radius a about the origin (tests).
+  Checked (flat ring, 24^2, 2 ranks, K mode, sphere a = 9 which removes 97 % of J in t = 6): budget residual
+  2.5e-15 (1.6e-15 with a = 0); energy mode without the key bit-identical to base; evolution.py
+  angular_momentum residual 3.0e-15. Not yet run on a collapse member (StellarAI login expired).
+  Deck `jcons/amr/narrow_amr16_exc.in` = narrow_amr16.in + excise_horizon_scale = 0.25.
 * `boltzmann_bins` writes the state as stored, labelled k_<n> in K mode (f_<n> in energy mode), so the
   output records the mode.
 
