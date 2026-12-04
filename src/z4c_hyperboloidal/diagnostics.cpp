@@ -3,6 +3,9 @@
 //! \brief Native accepted-state constraints and sparse FastFlow coordination.
 
 #include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <vector>
 #include <limits>
 #include <iostream>
 #include "globals.hpp"
@@ -80,6 +83,34 @@ struct SumShell {
     const Real values[10]={1,c.hamiltonian*c.hamiltonian,c.momentum_physical_norm2,
       point.theta*point.theta,c.z4.z_physical_norm2,dc*dc,da*da,db*db,dc,da};
     for(int i=0;i<10;++i)out.sum[i]+=w*values[i];
+  }
+};
+// Shell means of the gauge fields in the compact radius: weight, lapse, radial shift, chi and
+// P = K - 2 Theta. A spherical gauge pulse shows up as a moving feature of the lapse column.
+struct SumRadial {
+  static constexpr int bins=64, fields=5;
+  struct value_type {Real sum[bins*fields];};
+  DvceArray1D<ConstraintPoint> points;
+  DvceArray1D<Real> weights;
+  DvceArray1D<mapped::Point> maps;
+  DvceArray1D<BlockPoint> cells;
+  DvceArray5D<Real> state;
+  KOKKOS_INLINE_FUNCTION void init(value_type &v) const {for(auto &x:v.sum)x=0;}
+  KOKKOS_INLINE_FUNCTION void join(value_type &a,const value_type &b) const {
+    for(int i=0;i<bins*fields;++i)a.sum[i]+=b.sum[i];
+  }
+  KOKKOS_INLINE_FUNCTION void operator()(int q,value_type &out) const {
+    const Real w=weights(q);
+    if(!(w>0))return;
+    const auto &x=maps(q).x;const Real r=sqrt(x[0]*x[0]+x[1]*x[1]+x[2]*x[2]);
+    const int b=static_cast<int>(r*bins);
+    if(b<0 || b>=bins)return;
+    const auto cell=cells(q);
+    Real br=0;
+    if(r>0)for(int a=0;a<3;++a)br+=(state(cell.m,Fields::shift+a,cell.k,cell.j,cell.i)-x[a])*x[a]/r;
+    const Real values[fields]={1,points(q).lapse,br,points(q).chi,
+                               state(cell.m,Fields::trace,cell.k,cell.j,cell.i)-3};
+    for(int f=0;f<fields;++f)out.sum[b*fields+f]+=w*values[f];
   }
 };
 }  // namespace
@@ -370,6 +401,33 @@ std::array<Real,10> Diagnostics::HistorySums() {
     if (std::any_of(surfaces_.begin(), surfaces_.end(),
                     [](const FastFlowSurface &s) { return !s.Valid(); })) {
       std::fill(sums_.begin()+5, sums_.end(), std::numeric_limits<Real>::quiet_NaN());
+    }
+    if (pin_->GetOrAddBoolean("z4c_hyperboloidal", "radial_profile", false)) {
+      auto &p=*module_;SumRadial::value_type radial;
+      Kokkos::parallel_reduce("hyperboloidal radial gauge profile",
+          Kokkos::RangePolicy<>(0,p.npoints),
+          SumRadial{points_,weights_,p.geometry,p.points.d_view,p.u0},radial);
+      const int count=SumRadial::bins*SumRadial::fields;
+      std::vector<Real> total(radial.sum,radial.sum+count);
+#if MPI_PARALLEL_ENABLED
+      MPI_Allreduce(MPI_IN_PLACE,total.data(),count,MPI_ATHENA_REAL,MPI_SUM,MPI_COMM_WORLD);
+#endif
+      if (global_variable::my_rank == 0) {
+        const auto name=pin_->GetString("job","basename")+".radial.txt";
+        if (std::FILE *file=std::fopen(name.c_str(),"a")) {
+          // One row per history output: cycle, time, then for each of the 64 shells of width
+          // 1/64 in compact radius the volume and the volume means of lapse, radial shift,
+          // chi and K - 2 Theta.
+          std::fprintf(file,"%d %.15e",pack_->pmesh->ncycle,pack_->pmesh->time);
+          for (int b=0;b<SumRadial::bins;++b) {
+            const Real volume=total[b*SumRadial::fields];
+            std::fprintf(file," %.9e",volume);
+            for (int f=1;f<SumRadial::fields;++f)
+              std::fprintf(file," %.12e",volume>0 ? total[b*SumRadial::fields+f]/volume : 0.);
+          }
+          std::fprintf(file,"\n");std::fclose(file);
+        }
+      }
     }
     statistics_.reduction_seconds+=timer.seconds();sums_ready_=true;
   }
