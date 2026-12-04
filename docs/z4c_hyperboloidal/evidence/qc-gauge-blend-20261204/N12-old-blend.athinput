@@ -1,0 +1,153 @@
+<job>
+basename = headon
+
+<mesh>
+nghost = 4
+nx1 = 36
+nx2 = 36
+nx3 = 36
+x1min = -.2
+x1max = .2
+x2min = -.2
+x2max = .2
+x3min = -.2
+x3max = .2
+ix1_bc = mapped
+ox1_bc = mapped
+ix2_bc = mapped
+ox2_bc = mapped
+ix3_bc = mapped
+ox3_bc = mapped
+
+<meshblock>
+nx1 = 12
+nx2 = 12
+nx3 = 12
+
+<mesh_atlas>
+type = cubed_sphere
+spherical_inner_radius = .18
+shell_radii = .24,.32,.40,.48,.56,.64,.72,.80,.88,.94,1
+shell_radial_blocks = 1,1,1,1,1,1,1,1,1,2,4
+evolved_overlap = 3
+outer_endpoint_grid = true
+
+<mesh_refinement>
+refinement = adaptive
+num_levels = 4
+max_nmb_per_rank = 72
+ncycle_check = 16
+refinement_interval = 16
+<amr_criterion0>
+method = user
+<z4c_amr>
+method = chi
+chi_min = 0.2
+horizon_padding_cells = 2
+max_ref_lev = 3
+allow_coarsening = true
+coarsen_interval = 512
+band_level = 2
+band_radius = .132
+band_height = .03
+
+<refined_region0>
+x1min = -.135
+x1max = .135
+x2min = -.025
+x2max = .025
+x3min = -.025
+x3max = .025
+level = 3
+
+<time>
+cfl_number = .2
+evolution = dynamic
+integrator = mrgark4
+tlim = 140.0
+nlim = 74592
+ndiag = 1
+dt = 0.0018768768768768769
+
+<problem>
+pgen_name = z4c_hyperboloidal_binary
+binary_prepare = false
+binary_directory = /lus/flare/projects/CompactBinaryMerger/hzhu/n12-spin05-quasicircular-20261122/data
+binary_identity = 4303d5807dc79cd6e0da0645a0efddc4ee152d5263070b72179328858bd5cdbf
+
+<z4c_hyperboloidal>
+agreement_kappa = 1
+agreement_taper_width = 0.015
+overlap_mode = agreement_full
+residual_weight = regular_c6
+weight_inner = .30
+weight_outer = .55
+inner_z4c_radius_M = 20
+radial_profile = true
+compact_slicing_end = .97
+outer_lapse_damping = .25
+ko = .1
+ko_angular_floor = 0.65
+ko_angular_begin = 0.55
+ko_angular_full = 0.65
+ko_angular_fade = 0.91
+ko_angular_end = 0.96
+ko_shell_residual = true
+evolve_all_components = true
+angular_stencil_points = 7
+chi_floor = 1e-10
+scri_penalty = .5
+rhs_workgroup_size = 16
+split_bulk_jets = true
+co_0_out_every = 1
+co_1_out_every = 1
+
+<fastflow>
+require_expansion_convergence_0 = false
+require_expansion_convergence_1 = false
+verbose = true
+flow_iterations_0 = 2000
+flow_iterations_1 = 2000
+lmax = 12
+ntheta = 24
+center_x_0 = 0.10813240982449715
+center_x_1 = -0.10813240982449715
+center_y_0 = 0.0
+center_z_0 = 0.0
+center_y_1 = 0.0
+center_z_1 = 0.0
+initial_radius_0 = 0.007231759857853274
+initial_radius_1 = 0.007231759857854111
+
+<multirate>
+balance = auto
+complete_local_batches = true
+send_cache_mib = 96
+receive_cache_mib = 384
+coalesce_stage_packets = true
+spherical_levels = auto
+spherical_levels_floor = 2,2,2,1,1,1,1,1,2,3,4
+prepost_exchanges = true
+progress_during_rhs = true
+fused_rhs = true
+
+<output1>
+file_type = hst
+hyperboloidal_scri = true
+dcycle = 37
+data_format = %.17e
+
+<output20>
+file_type = scri
+id = scri
+dcycle = 6
+nodal = true
+modes = true
+lmax = 8
+boundary_diagnostics = true
+unit_description = geometric code units, M0=1/3
+
+<output2>
+file_type = rst
+dcycle = 111
+single_file_per_rank = false
