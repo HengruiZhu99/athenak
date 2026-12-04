@@ -555,6 +555,15 @@ void MultirateEvolution::Impl::BuildGraphAndLevels() {
     for (auto& b : blocks) b.physical_level = 0;
     input = Csv(spherical);  // Explicit qualification path, never a production default.
   } else if (input == "auto") {
+    // Optional lower bounds for the automatic levels, one per radial region.
+    const auto floor_input = pin->GetOrAddString("multirate", "spherical_levels_floor", "");
+    if (!floor_input.empty()) {
+      const auto floor_levels = ParseLevels(floor_input);
+      if (floor_levels.size() != static_cast<size_t>(regions))
+        throw std::invalid_argument(
+            "spherical_levels_floor must contain exactly one level per physical radial region");
+      spherical = floor_levels;
+    }
     const auto &subdivisions = mesh->atlas->RadialBlocks();
     for (const auto& b : blocks) {
       if (b.cartesian) continue;
