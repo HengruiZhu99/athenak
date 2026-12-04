@@ -443,6 +443,31 @@ mode.
     there, no horizon); not explained.
   - Chain inefficiency: a link that advances less than the restart interval (5 in t) writes no restart file
     and its successor repeats it (0.93: two links from file 18).
+* Diagnosis of the M_irr dip after formation (2026-12-03, existing data only; figures
+  `jcons/centroid/horizon_dip_0905.png`, `horizon_dip_members.png`, script `plot_horizon_dip.py`).
+  Verified:
+  - Size of the dip (peak to later minimum): 0.88 none (levels 8 and 9); 0.90 -0.6 %; 0.905 -16 % (level 9
+    before formation), -20 % by t = 100 with no rise at all (level 8); 0.91 -6.9 %; 0.92 -0.9 %.
+  - Not the resolution of the surface: 0.905 (h10g) has 22-32 cells across r_min during the fall, 0.91 has
+    21-22. Not excision or floors: the level-8 run without either falls the same way.
+  - Not an inner surface: the theta = -0.006 companion surface lies inside with 0.983-0.989 of the area
+    throughout, and at level 8 the trials from radius 4.8 return the same surface.
+  - The peak is too high rather than the tail too low for 0.91: M(area, exact J) = 1.079 = 1.023 M_ADM at
+    t = 70.6, above M_ADM for t = 65.3-78.8, 0.990 M_ADM at t = 100.
+  - Constraint state: 0.88 (level 9) has C-norm2 0.007-0.010 and Theta-norm 1e-4 throughout; 0.905 and 0.91
+    reach C-norm2 4-9 BEFORE the first find, with the maximum at rho 0.2-0.5, |z| < 0.3 (where the surface
+    then forms), and Theta-norm rises to 0.40 / 0.13 at the M_irr peak and decays during the fall.
+  - Level 9 lowers C-norm2 of 0.905 by 10-50 for t = 26-41 (0.75 -> 0.07 at t = 41), but it then grows
+    back to the level-8 value by t = 47-50 (0.03, 0.27, 1.2, 3.2 at t = 38, 44, 47, 50).
+  - Matter during the hover (tmunu snapshots, t = 35-45): an equatorial ring at rho = 0.23-0.27 whose
+    half-maximum extent is 1-3 cells (level 8) / 2-4 cells (level 9) along rho and 1 cell along z at both
+    levels; its peak energy density is 0.208 / 0.399 at t = 35 and 0.218 / 0.356 at t = 40 (level 8 / 9),
+    i.e. it doubles when the cell halves. The ring is at the grid scale at both resolutions.
+  Hypothesis (not verified): the unresolved ring sources constraint violation during the long hover of the
+  near-threshold members; the horizon forms in that state, its area overshoots, and relaxes as Theta
+  decays (kappa1 = 0.02). The dip is therefore not shown to converge away: only two pre-formation
+  resolutions exist, and both leave the ring one cell thick. `refine_error_level = 7` stops the photon
+  criterion above level 7 while its estimate at level 8 is 3e2-2e3 against a threshold of 0.05.
 * `boltzmann_bins` writes the state as stored, labelled k_<n> in K mode (f_<n> in energy mode), so the
   output records the mode.
 
