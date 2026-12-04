@@ -119,8 +119,10 @@ constexpr std::array<double, 8> wt = {0.1012285362903763, 0.2223810344533745,
                                       0.362683783378362,  0.3137066458778873,
                                       0.2223810344533745, 0.1012285362903763};
 
+// With `weighted` the integrand carries |b| / radius = |mu|, the angular-momentum state's
+// weight, so the ratio to the plain mass is the bin mean of |mu| over the launch.
 double BinMass(const Torus& t, double radius, double m0, double dm, double a0,
-               double da) {
+               double da, bool weighted = false) {
   double lo = std::max(t.b - t.db, radius * m0),
          hi = std::min(t.b + t.db, radius * (m0 + dm));
   double a = std::max(M_PI / 2, a0), end = std::min(1.5 * M_PI, a0 + da);
@@ -137,7 +139,12 @@ double BinMass(const Torus& t, double radius, double m0, double dm, double a0,
       double v = (v0 + v1 + (v1 - v0) * q[j]) / 2;
       vertical += wt[j] * Bump(std::pow(v / t.nu, 2));
     }
-    sum += wt[i] * Bump(std::pow((b - t.b) / t.db, 2)) * vertical * (v1 - v0);
+    // Two statements: the plain one must keep its floating-point contraction.
+    if (weighted)
+      sum += wt[i] * Bump(std::pow((b - t.b) / t.db, 2)) * vertical * (v1 - v0) *
+             (std::abs(b) / radius);
+    else
+      sum += wt[i] * Bump(std::pow((b - t.b) / t.db, 2)) * vertical * (v1 - v0);
   }
   return sum * (hi - lo) / 4;
 }
@@ -208,10 +215,6 @@ void FillPhotons(const Torus& t, MeshBlockPack* pack, bool weighted,
 void InitializePhotonTorus(MeshBlockPack* pack, ParameterInput* pin) {
   Torus t(pin->GetString("problem", "torus_file"));
   auto* photons = pack->pboltzmann;
-  if (photons->adaptive && !t.family)
-    throw std::runtime_error("the adaptive latitude map needs the smooth ring family");
-  if (photons->conserve_j && !t.family)
-    throw std::runtime_error("the angular-momentum state needs the smooth ring family");
   const auto& v = pack->pz4c->layout;
   if (v.centering != z4c::Z4cGridCentering::vertex ||
       z4c_irisk::SelectAdmMap(pack->z4c_symmetry) !=
@@ -280,9 +283,9 @@ void FillPhotons(const Torus& t, MeshBlockPack* pack, bool weighted,
                                                     pack->padm->u_adm);
   auto u = create_mirror(target);
   Kokkos::deep_copy(u, 0.);
-  if (weighted && (!t.family || photons->transport_order != 4))
-    throw std::runtime_error("the angular-momentum fill needs the ring family and FV4");
-  std::vector<double> mass(photons->nang), band, sector, edges, turns;
+  if (weighted && photons->transport_order != 4)
+    throw std::runtime_error("the angular-momentum fill needs FV4");
+  std::vector<double> mass(photons->nang), moment(photons->nang), band, sector, edges, turns;
   if (t.family) FamilyBins(t, *photons, band, sector, {}, {}, weighted);
   for (int m = 0; m < pack->nmb_thispack; ++m) {
     for (int j = b.js - 1; j <= b.je + 1; ++j)
@@ -317,12 +320,38 @@ void FillPhotons(const Torus& t, MeshBlockPack* pack, bool weighted,
             double radius = rho * std::sqrt(psi4);
             if (!(std::pow((std::abs(t.b) + t.db) / radius, 2) + t.nu * t.nu < 1))
               throw std::runtime_error("infeasible torus on cell metric");
+            // The impact band on the bins of this point: uniform, or the edges of the
+            // adaptive map (a mapped turn need not start at zero: add the periodic images).
+            const bool mapped = photons->adaptive;
+            if (mapped) {
+              photons->MapEdges(rho, z, edges);
+              photons->SectorEdges(rho, z, turns);
+            }
+            auto low = [&](int n) {
+              return mapped ? edges[n / photons->npsi]
+                            : photons->mu_min + n / photons->npsi * photons->dmu;
+            };
+            auto wide = [&](int n) {
+              return mapped ? edges[n / photons->npsi + 1] - edges[n / photons->npsi]
+                            : photons->dmu;
+            };
+            auto share = [&](int n, bool w) {
+              if (!mapped)
+                return BinMass(t, radius, low(n), photons->dmu, n % photons->npsi * photons->dpsi,
+                               photons->dpsi, w);
+              const int s = n % photons->npsi;
+              double value = 0;
+              for (int image = -1; image <= 1; ++image)
+                value += BinMass(t, radius, low(n), wide(n), turns[s] + 2 * M_PI * image,
+                                 turns[s + 1] - turns[s], w);
+              return value;
+            };
             double sum = 0, first = 0, second = 0;
             for (int n = 0; n < photons->nang; ++n) {
-              double lo = photons->mu_min + n / photons->npsi * photons->dmu;
-              double center = radius * (lo + 0.5 * photons->dmu);
-              mass[n] = BinMass(t, radius, lo, photons->dmu, n % photons->npsi * photons->dpsi,
-                                photons->dpsi);
+              double lo = low(n);
+              double center = mapped ? radius * (lo + 0.5 * wide(n))
+                                     : radius * (lo + 0.5 * photons->dmu);
+              mass[n] = share(n, false);
               sum += mass[n];
               first += center * mass[n];
               second += center * center * mass[n];
@@ -330,14 +359,24 @@ void FillPhotons(const Torus& t, MeshBlockPack* pack, bool weighted,
             if (!(sum > 0 && second / sum > std::pow(first / sum, 2)))
               throw std::runtime_error("unresolved launch impact band");
             double mean = first / sum, slope = (t.b - mean) / (second / sum - mean * mean);
+            // Angular momentum: each bin holds its energy times |xi| = rho psi^2 times the
+            // launch mean of |mu| over the bin.
+            if (weighted)
+              for (int n = 0; n < photons->nang; ++n)
+                moment[n] = mass[n] > 0 ? radius * share(n, true) / mass[n] : 0;
             for (int n = 0; n < photons->nang; ++n) {
-              double impact =
-                  radius * (photons->mu_min + (n / photons->npsi + 0.5) * photons->dmu);
+              double impact = mapped ? radius * (low(n) + 0.5 * wide(n))
+                                     : radius * (photons->mu_min +
+                                                 (n / photons->npsi + 0.5) * photons->dmu);
               double projected = mass[n] * (1 + slope * (impact - mean)) / sum;
               if (projected < 0)
                 throw std::runtime_error("negative moment-fit bin; refine the sky");
-              u(m, n, 0, j, i) += e * rho * std::pow(psi4, 1.5) * projected /
-                                  (nq * nq * photons->dmu * photons->dpsi);
+              if (weighted)
+                u(m, n, 0, j, i) += e * rho * std::pow(psi4, 1.5) * projected * moment[n] /
+                                    (nq * nq * photons->dmu * photons->dpsi);
+              else
+                u(m, n, 0, j, i) += e * rho * std::pow(psi4, 1.5) * projected /
+                                    (nq * nq * photons->dmu * photons->dpsi);
             }
           }
       }
