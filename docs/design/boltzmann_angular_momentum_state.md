@@ -419,6 +419,30 @@ mode.
   - Not explained: the fall of M_irr after its peak (0.905 h10g: -16 %; 0.91: -6 %; 0.905 h10: from the
     first find), whether the finder follows an inner surface, and whether 0.925 / 0.93 hold a small horizon
     the seeds (1.2, 4.8) miss.
+* Restart chains and small finder seeds (2026-12-03). `momentum-map-tests/stellar/chain.sbatch` carries one
+  run over several 30 min gpu-test jobs (Slurm signals the script 150 s before the limit; it submits the next
+  link, which starts from the newest restart file; LINKS bounds the chain). Histories of a chained run repeat
+  the stretch after each link's last restart file: read them with `jcons/stellar/dedupe.py`. Restart check:
+  0.905 (h10g) from its t = 80 file agrees with the uninterrupted run to 3e-14 (relative) over t = 80.25-81.75.
+  `<fastflow>/cartoon_small_seeds_0 = n` (opt-in): n extra spherical origin trials of radius
+  initial_radius / 4^k while the origin lapse is below cartoon_fast_lapse_0. Deck `narrow_amr16_h10gs.in` =
+  h10g + 3 small seeds; tree source-seed.
+  - 0.905, h10g, chained to t = 100: 593 of 594 searches accepted from t = 61.05; r_min / dx 15-32;
+    M_irr 0.608 -> 0.821 (t = 70) -> 0.689 (t = 88) -> 0.719 (t = 100); photon_Jext 0.2352 of J_0 = 1.0060
+    at the end (constant to 1 % from t = 76); exact-J mass and spin at t = 100: M = 0.897, a = 0.958
+    (0.979 at t = 88); ext-C2 0.63 -> 0.021. J budget 3.5e-14.
+  - 0.925, h10gs: t = 79.75 after five links. No accepted surface (1439 searches). Level 9 from t = 22,
+    levels 10-11 at t = 51-53.5; minimum lapse after t = 30: 0.053 at t = 35.5; lapse back to 0.7-0.8 by t = 60 (0.61 at the end),
+    centroid 19.5 at t = 75. Dispersal. At level 8 (amr16z) the lapse of this member was 0.011 and falling
+    at t = 60.
+  - 0.93, h10gs: t = 94.5. No accepted surface (894 searches); minimum lapse after t = 30: 0.060 at t = 35.0, 0.63 at t = 55; centroid
+    33.6 at t = 90. Dispersal. At level 8 the run aborted at t = 53.5 with lapse 0.020.
+  - So on the gated deck the bracket is 0.905 (collapse) < threshold < 0.925 (dispersal), and the level-8
+    results for 0.91 and 0.92 (collapse) are not confirmed at this resolution.
+  - Whole-domain C-norm2 of the dispersing runs again grows to 1e4 after t ~ 70 (ext equals whole-domain
+    there, no horizon); not explained.
+  - Chain inefficiency: a link that advances less than the restart interval (5 in t) writes no restart file
+    and its successor repeats it (0.93: two links from file 18).
 * `boltzmann_bins` writes the state as stored, labelled k_<n> in K mode (f_<n> in energy mode), so the
   output records the mode.
 
