@@ -42,6 +42,11 @@ void Z4cHyperboloidal::RefineBinaryChi() {
           "fastflow", "amr_radius" + suffix, initial);
     }
   }
+  const int band_level = pinput_->GetOrAddInteger("z4c_amr", "band_level", -1);
+  const Real band_radius = pinput_->GetOrAddReal("z4c_amr", "band_radius", 0);
+  const Real band_height = pinput_->GetOrAddReal("z4c_amr", "band_height", 0);
+  if (band_level > cap || (band_level >= 0 && !(band_radius > 0 && band_height > 0)))
+    throw std::invalid_argument("Invalid binary AMR band");
   for(int m=0;m<nblocks;++m) {
     const auto map=pmy_pack->pmb->mb_map.h_view(m);
     Real far2=0;for(int a=0;a<3;++a)far2+=std::pow(std::max(std::abs(map.lo[a]),std::abs(map.hi[a])),2);
@@ -60,6 +65,22 @@ void Z4cHyperboloidal::RefineBinaryChi() {
           }
           const Real bound = horizon_radius[h] + padding*std::ldexp(dx, level-cap);
           if (distance2 <= bound*bound) flags.h_view(gid) = (level < cap ? 1 : 0);
+        }
+      }
+      // Fixed band around the orbital plane: every Cartesian block that meets the cylinder
+      // rho <= band_radius, |z| <= band_height stays at band_level or finer. Without it the
+      // levels below the cap exist only as the nesting buffer of the finest blocks, and that
+      // buffer changes whenever a puncture passes a coarse block corner.
+      if (band_level >= 0) {
+        Real rho2 = 0;
+        for (int a = 0; a < 2; ++a) {
+          const Real gap = std::max({map.lo[a], -map.hi[a], Real(0)});
+          rho2 += gap*gap;
+        }
+        const Real zgap = std::max({map.lo[2], -map.hi[2], Real(0)});
+        if (rho2 <= band_radius*band_radius && zgap <= band_height) {
+          if (level < band_level) flags.h_view(gid) = 1;
+          else if (level == band_level && flags.h_view(gid) < 0) flags.h_view(gid) = 0;
         }
       }
       if(level>=cap && flags.h_view(gid)>0)flags.h_view(gid)=0;
