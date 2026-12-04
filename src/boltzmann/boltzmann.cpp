@@ -456,8 +456,15 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
     BuildMap(pack->pmesh->time + (stage > 0 ? fraction[stage] * pack->pmesh->dt : 0));
   }
   // The excision mask follows the accepted horizon at step boundaries only.
-  if (excise_scale > 0 && stage <= 1 && !accepting_stress)
+  if (excise_scale > 0 && stage <= 1 && !accepting_stress) {
+    const auto &now = pack->z4c_restart_state.fastflow;
+    if (now.converged && now.center_count > 0) {
+      kept_surface = {static_cast<double>(now.center_count), now.center_z0, now.center_z1};
+      kept_surface.insert(kept_surface.end(), now.coefficients.begin(),
+                          now.coefficients.end());
+    }
     excision = ExcisionMask();
+  }
   if (fixed_metric && speed_cache_valid && stage > 0 && stage < driver->nexp_stages)
     return TaskStatus::complete;
   // The energy the moments read, recovered only if u, its ghosts, the map or the metric

@@ -178,12 +178,25 @@ class Boltzmann {
   // excised cells would have received accumulates in excised_j (angular-momentum
   // state: photon_Jz + escaped_Jz + excised_Jz is constant to rounding).
   // excise_test_radius (> 0) replaces the horizon by a sphere about the origin (tests).
+  // A rejected search after an accepted one keeps the last accepted surface
+  // (kept_surface: centre count, z0, z1, coefficients; updated at step boundaries and
+  // carried through restarts), so the region near the puncture stays excised.
   Real excise_scale = 0, excise_test_radius = 0, excised_j = 0, excised_old = 0;
   z4c::HorizonMask excision;
+  std::vector<double> kept_surface;
   z4c::HorizonMask ExcisionMask() const {
-    return excise_test_radius > 0
-               ? z4c::BuildSphereMask(excise_scale * excise_test_radius)
-               : z4c::BuildHorizonMask(pack->z4c_restart_state.fastflow, excise_scale);
+    if (excise_test_radius > 0)
+      return z4c::BuildSphereMask(excise_scale * excise_test_radius);
+    const auto &now = pack->z4c_restart_state.fastflow;
+    if (now.converged || kept_surface.size() < 4)
+      return z4c::BuildHorizonMask(now, excise_scale);
+    z4c::Z4cM0FastFlowRestartState last;
+    last.converged = true;
+    last.center_count = static_cast<int>(kept_surface[0]);
+    last.center_z0 = kept_surface[1];
+    last.center_z1 = kept_surface[2];
+    last.coefficients.assign(kept_surface.begin() + 3, kept_surface.end());
+    return z4c::BuildHorizonMask(last, excise_scale);
   }
   void FlagRefinement() const;
   void FlagEnergy() const;

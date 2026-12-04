@@ -228,6 +228,12 @@ void RestartOutput::WriteOutputFile(Mesh *pm, ParameterInput *pin) {
       std::ostringstream out;
       out << std::setprecision(std::numeric_limits<Real>::max_digits10) << excised;
       pin->SetString("boltzmann_restart","excised_j",out.str());
+      if (!photons->kept_surface.empty()) {
+        std::ostringstream kept;
+        kept << std::setprecision(std::numeric_limits<double>::max_digits10);
+        for (const double value : photons->kept_surface) kept << value << ' ';
+        pin->SetString("boltzmann_restart","excision_surface",kept.str());
+      }
     }
     pin->SetInteger("boltzmann_restart","npsi",photons->npsi);
     pin->SetInteger("boltzmann_restart","nmu",photons->nmu);

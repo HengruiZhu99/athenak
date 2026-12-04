@@ -141,6 +141,11 @@ ProblemGenerator::ProblemGenerator(ParameterInput *pin, Mesh *pm, IOWrapper resf
       if (pin->DoesParameterExist("boltzmann_restart","excised_j"))
         photons->excised_j=pin->GetReal("boltzmann_restart","excised_j");
     }
+    if (pin->DoesParameterExist("boltzmann_restart","excision_surface")) {
+      std::istringstream kept(pin->GetString("boltzmann_restart","excision_surface"));
+      photons->kept_surface.clear();
+      for (double value; kept >> value;) photons->kept_surface.push_back(value);
+    }
     photons->LoadMap(pin);
   }
   int nrad = 0, nhydro = 0, nmhd = 0, nforce = 3, nadm = 0, nz4c = 0;
