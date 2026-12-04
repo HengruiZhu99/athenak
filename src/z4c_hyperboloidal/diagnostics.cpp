@@ -88,13 +88,14 @@ struct SumShell {
 // Shell means of the gauge fields in the compact radius: weight, lapse, radial shift, chi and
 // P = K - 2 Theta. A spherical gauge pulse shows up as a moving feature of the lapse column.
 struct SumRadial {
-  static constexpr int bins=64, fields=5;
+  static constexpr int bins=64, fields=9;
   struct value_type {Real sum[bins*fields];};
   DvceArray1D<ConstraintPoint> points;
   DvceArray1D<Real> weights;
   DvceArray1D<mapped::Point> maps;
   DvceArray1D<BlockPoint> cells;
   DvceArray5D<Real> state;
+  DvceArray1D<CartesianChartJets> reference;
   KOKKOS_INLINE_FUNCTION void init(value_type &v) const {for(auto &x:v.sum)x=0;}
   KOKKOS_INLINE_FUNCTION void join(value_type &a,const value_type &b) const {
     for(int i=0;i<bins*fields;++i)a.sum[i]+=b.sum[i];
@@ -106,10 +107,17 @@ struct SumRadial {
     const int b=static_cast<int>(r*bins);
     if(b<0 || b>=bins)return;
     const auto cell=cells(q);
-    Real br=0;
-    if(r>0)for(int a=0;a<3;++a)br+=(state(cell.m,Fields::shift+a,cell.k,cell.j,cell.i)-x[a])*x[a]/r;
+    const auto ref=reference(q);
+    Real br=0,rbr=0;
+    if(r>0)for(int a=0;a<3;++a) {
+      br+=(state(cell.m,Fields::shift+a,cell.k,cell.j,cell.i)-x[a])*x[a]/r;
+      rbr+=(ref[Fields::shift+a].f-x[a])*x[a]/r;
+    }
+    // The last four are the same quantities for the stored reference state.
     const Real values[fields]={1,points(q).lapse,br,points(q).chi,
-                               state(cell.m,Fields::trace,cell.k,cell.j,cell.i)-3};
+                               state(cell.m,Fields::trace,cell.k,cell.j,cell.i)-3,
+                               ref[Fields::lapse].f+(1+r*r)/2,rbr,ref[Fields::chi].f,
+                               ref[Fields::trace].f-3};
     for(int f=0;f<fields;++f)out.sum[b*fields+f]+=w*values[f];
   }
 };
@@ -406,7 +414,7 @@ std::array<Real,10> Diagnostics::HistorySums() {
       auto &p=*module_;SumRadial::value_type radial;
       Kokkos::parallel_reduce("hyperboloidal radial gauge profile",
           Kokkos::RangePolicy<>(0,p.npoints),
-          SumRadial{points_,weights_,p.geometry,p.points.d_view,p.u0},radial);
+          SumRadial{points_,weights_,p.geometry,p.points.d_view,p.u0,p.reference},radial);
       const int count=SumRadial::bins*SumRadial::fields;
       std::vector<Real> total(radial.sum,radial.sum+count);
 #if MPI_PARALLEL_ENABLED
@@ -417,7 +425,7 @@ std::array<Real,10> Diagnostics::HistorySums() {
         if (std::FILE *file=std::fopen(name.c_str(),"a")) {
           // One row per history output: cycle, time, then for each of the 64 shells of width
           // 1/64 in compact radius the volume and the volume means of lapse, radial shift,
-          // chi and K - 2 Theta.
+          // chi and K - 2 Theta, followed by the same four means of the reference state.
           std::fprintf(file,"%d %.15e",pack_->pmesh->ncycle,pack_->pmesh->time);
           for (int b=0;b<SumRadial::bins;++b) {
             const Real volume=total[b*SumRadial::fields];
