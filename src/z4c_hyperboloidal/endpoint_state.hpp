@@ -4,6 +4,7 @@
 
 #include "z4c_hyperboloidal/point_state.hpp"
 #include "z4c_hyperboloidal/surface_exchange.hpp"
+#include "z4c_hyperboloidal/units.hpp"
 
 namespace z4c_hyperboloidal {
 template <class SurfaceKernel>
@@ -33,7 +34,7 @@ EndpointState(int p, const BlockPointReader &reader, const mapped::Point &map,
               IndependentFields independent = {}) {
   PointState out;
   Real beta[3]{};
-  for (int a = 0; a < 3; ++a) beta[a] = reader(22 + a) + reference[22 + a].f - map.x[a];
+  for (int a = 0; a < 3; ++a) beta[a] = reader(22 + a) + reference[22 + a].f - map.x[a] / units::length;
   const auto shift = LogicalShift::Project(map, beta, false);
   for (int f = 0; f < Fields::count; ++f) {
     if (!independent.Has(f)) continue;

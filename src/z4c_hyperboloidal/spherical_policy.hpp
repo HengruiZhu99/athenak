@@ -8,6 +8,7 @@
 #include "z4c_hyperboloidal/tensor_scri.hpp"
 #include "z4c_hyperboloidal/stationary_gauge_reference.hpp"
 #include "z4c_hyperboloidal/scri_geometry.hpp"
+#include "z4c_hyperboloidal/units.hpp"
 namespace z4c_hyperboloidal {
 inline constexpr bool spherical_policy=1;
 // Stateless Cartesian point equations and scri limit, independent of ownership.
@@ -22,10 +23,13 @@ struct SphericalPolicy {
       for(int a=0;a<3;++a){v.value[a]=j[f+a].f;for(int b=0;b<3;++b){v.d[b][a]=j[f+a].d[b];for(int c=0;c<3;++c)v.dd[b][c][a]=j[f+a].h[b][c];}}return v;}
     KOKKOS_INLINE_FUNCTION static Z4cJet<Real> Physical(const Real*x,const CartesianChartJets&j){
       Z4cJet<Real>u{};u.chi=Scalar(j[0]);u.trace=Scalar(j[13]);u.theta=Scalar(j[14]);u.alpha=Scalar(j[18]);
-      u.trace.value-=3;const Real r=Radius(x);u.alpha.value+=(1+r*r)/2;
-      for(int a=0;a<3;++a){u.alpha.d[a]+=x[a];u.alpha.dd[a][a]+=1;}
+      // Remove the stored offsets: slot 13 is P+3/L, 18 is alpha-(1+r^2)/(2L) and
+      // 22:24 are beta^i+x^i/L, with L=units::length.
+      const Real L=units::length;
+      u.trace.value-=3/L;const Real r=Radius(x);u.alpha.value+=(1+r*r)/(2*L);
+      for(int a=0;a<3;++a){u.alpha.d[a]+=x[a]/L;u.alpha.dd[a][a]+=1/L;}
       u.beta=Vector(j,22);u.lambda=Vector(j,15);
-      for(int a=0;a<3;++a){u.beta.value[a]-=x[a];u.beta.d[a][a]-=1;}
+      for(int a=0;a<3;++a){u.beta.value[a]-=x[a]/L;u.beta.d[a][a]-=1/L;}
       constexpr int ti[6]={0,0,0,1,1,2},tj[6]={0,1,2,1,2,2};
       for(int t=0;t<6;++t){const int a=ti[t],b=tj[t];u.metric.g[a][b]=u.metric.g[b][a]=j[1+t].f+(a==b);u.a.k[a][b]=u.a.k[b][a]=j[7+t].f;
         for(int c=0;c<3;++c){u.metric.dg[c][a][b]=u.metric.dg[c][b][a]=j[1+t].d[c];u.a.dk[c][a][b]=u.a.dk[c][b][a]=j[7+t].d[c];
@@ -59,6 +63,10 @@ struct SphericalPolicy {
     }
     return TryExpandCartesianChart(j);
   }
+  // Length weights: rate[f] is that of field f minus one; defect (residual of the
+  // shift equation) -2; speed_t = d_t sqrt(chi Q) -1. clock is the residual of the
+  // lapse equation in the legacy normalization: its natural weight is -2 and it is
+  // multiplied by units::length^2 in Boundary, so it is dimensionless.
   struct BoundaryResult {std::array<double,31> rate{};std::array<double,3> defect{};
     double clock = 0, speed_t = 0;
     bool valid = true;
@@ -67,7 +75,7 @@ struct SphericalPolicy {
       const SpatialGeometry<Real>*metric_geometry=nullptr,
       const SpatialGeometry<Real>*penrose_geometry=nullptr,
       const SurfacePoleCache* pole_cache=nullptr){
-    const auto*x=map.x;const auto u=Physical(x,j);
+    const auto*x=map.x;const auto u=Physical(x,j);const Real L=units::length;
     auto o=parameters.profile.At(x);o.omega=0;SetStationaryOmegaNormal(u.alpha.value,u.beta.value,u.alpha.d,u.beta.d,o);
     auto parts=DampedConformalRHS(x,u,o,parameters,metric_geometry,penrose_geometry);
     if (!parts.valid) {
@@ -78,23 +86,27 @@ struct SphericalPolicy {
     const auto pole = pole_cache
         ? ShiftedSurfacePole(*pole_cache, u, o, x)
         : TensorPoleNormalJet(u, o, x, x, parameters.kappa1, parameters.kappa2, 1.,
-                              parameters.outer_lapse_damping, true, true);
-    auto rate=TensorScriLimit(parts.regular,pole,-1.);const auto trace=ScriRegularityTraces(u,o,metric_geometry,penrose_geometry);const auto g=metric_geometry ? *metric_geometry : Geometry(u.metric);
+                              parameters.outer_lapse_damping/L, true, true);
+    // dOmega/dn=-1/L at scri: pole/Omega -> -L d(pole)/dn. The penalty uses the
+    // same factor, (penalty/dr)(4 L S_U - 8 C_U/L), with S_U the pole numerator.
+    auto rate=TensorScriLimit(parts.regular,pole,-1./L);const auto trace=ScriRegularityTraces(u,o,metric_geometry,penrose_geometry);const auto g=metric_geometry ? *metric_geometry : Geometry(u.metric);
     double Q=0,invn[3]{};for(int a=0;a<3;++a)for(int b=0;b<3;++b){Q+=g.inverse[a][b]*x[a]*x[b];invn[a]+=g.inverse[a][b]*x[b];}
     const double fac=penalty/spacing;
-    rate.chi+=fac*(4*parts.pole.chi-8*(u.chi.value-1/Q));
-    rate.trace+=fac*(4*parts.pole.trace-8*(u.trace.value+3));rate.theta+=fac*(4*parts.pole.theta-8*u.theta.value);
-    for(int a=0;a<3;++a){rate.lambda[a]+=fac*(4*parts.pole.lambda[a]-8*trace.lambda[a]);
-      for(int b=0;b<3;++b)rate.a[a][b]+=fac*(4*parts.pole.a[a][b]-8*trace.a[a][b]);}
+    rate.chi+=fac*(4*L*parts.pole.chi-8*(u.chi.value-1/Q)/L);
+    rate.trace+=fac*(4*L*parts.pole.trace-8*(u.trace.value+3/L)/L);rate.theta+=fac*(4*L*parts.pole.theta-8*u.theta.value/L);
+    for(int a=0;a<3;++a){rate.lambda[a]+=fac*(4*L*parts.pole.lambda[a]-8*trace.lambda[a]/L);
+      for(int b=0;b<3;++b)rate.a[a][b]+=fac*(4*L*parts.pole.a[a][b]-8*trace.a[a][b]/L);}
     BoundaryResult out;StoreGeometry(rate,out.rate.data());
     const auto B=Vector(j,19),D=Vector(j,25);auto gauge=HyperbolicGauge(x,u,B,D.value,parameters);
     ApplyStationaryGaugeSource(x,u.alpha.value,boundary_source,gauge);
-    out.clock=gauge.lapse_regular-pole.lapse.derivative;
+    // Lapse residual regular - L d(pole)/dn (weight -2), times L^2: legacy normalization.
+    out.clock=L*L*(gauge.lapse_regular-L*pole.lapse.derivative);
     double Qdot=0;for(int a=0;a<3;++a)for(int b=0;b<3;++b)Qdot-=invn[a]*rate.metric[a][b]*invn[b];
     const double speed_t=(rate.chi*Q+u.chi.value*Qdot)/(2*std::sqrt(u.chi.value*Q));
     out.speed_t=speed_t;
-    for(int a=0;a<3;++a){double restoring=0;for(int b=0;b<3;++b)restoring+=parameters.restoring*x[b]*j[22+a].d[b];
-      out.rate[19+a]=gauge.flux_rate[a];out.rate[22+a]=-speed_t*x[a];
+    // Shift pole -restoring (beta+x/L)/Omega -> L restoring d_n(beta+x/L); beta=-sqrt(chi Q) x/L.
+    for(int a=0;a<3;++a){double restoring=0;for(int b=0;b<3;++b)restoring+=L*parameters.restoring*x[b]*j[22+a].d[b];
+      out.rate[19+a]=gauge.flux_rate[a];out.rate[22+a]=-speed_t*x[a]/L;
       out.defect[a]=gauge.shift_regular[a]+restoring-out.rate[22+a];}
     return out;
   }

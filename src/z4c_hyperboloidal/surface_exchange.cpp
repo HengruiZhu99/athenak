@@ -23,6 +23,7 @@
 #include "z4c_hyperboloidal/point_rhs.hpp"
 #include "z4c_hyperboloidal/scri_reconstruction.hpp"
 #include "z4c_hyperboloidal/surface_exchange.hpp"
+#include "z4c_hyperboloidal/units.hpp"
 
 namespace z4c_hyperboloidal {
 namespace {
@@ -144,7 +145,7 @@ KOKKOS_INLINE_FUNCTION void PrepareSurfacePoint(
   SetStationaryOmegaNormal(u.alpha.value, u.beta.value, u.alpha.d, u.beta.d, o);
   stage_pole.lapse_normal = SurfaceLapseNormal(u, o, map.x);
   stage_pole.pole = TensorPoleNormalJet(u, o, map.x, map.x, parameters.kappa1,
-      parameters.kappa2, 1., parameters.outer_lapse_damping, true, true);
+      parameters.kappa2, 1., parameters.outer_lapse_damping / units::length, true, true);
 }
 }  // namespace
 
@@ -328,9 +329,11 @@ TaskStatus SurfaceExchange::Project() {
         Q+=inverse[a][b]*x[a]*x[b];
       if (!(Q>0)) {++bad;return;}
       const Real speed = sqrt(values[0] * Q);
+      // alpha=1/L and beta=-speed*x/L at scri; the stored slots subtract the
+      // reference lapse (1+r^2)/(2L) and shift -x/L, L=units::length.
       values[18] = 0;
       for (int a=0;a<3;++a) {
-        values[22+a] = (1-speed)*x[a];
+        values[22+a] = (1-speed)*x[a]/units::length;
         values[28+a] = 0;
         Real C=0;
         for (int k=0;k<5;++k) {
@@ -488,6 +491,9 @@ TaskStatus SurfaceExchange::Solve() {
       if (!metric_geometry(point).valid || !penrose_geometry(point).valid) return;
       auto jets = restored(point);
       const auto map = maps(point);
+      // Unit change of the normal derivative of one shift component (weight -1, so
+      // one inverse unit of mass). The defect is affine in it; the solved
+      // correction therefore has weight -1 and the matrix below weight -1.
       if (which>0)
         for (int a=0;a<3;++a)jets[21+which].d[a]+=map.x[a];
       const auto result = EvaluateScriPoint(
@@ -516,7 +522,7 @@ TaskStatus SurfaceExchange::Solve() {
           const Real value=matrix[col][k];matrix[col][k]=matrix[pivot][k];
           matrix[pivot][k]=value;
         }
-        if (!(fabs(matrix[col][col])>=1e-12)) {++bad;return;}
+        if (!(fabs(matrix[col][col])>=1e-12/units::length)) {++bad;return;}
         const Real scale=matrix[col][col];
         for (int k=col;k<4;++k)matrix[col][k]/=scale;
         for (int row=0;row<3;++row)if (row!=col) {
@@ -684,11 +690,13 @@ TaskStatus SurfaceExchange::Evaluate() {
 
 TaskStatus SurfaceExchange::FinishRates(int invalid, Real compatibility, Real clock) {
   auto &p = *module_;
-  if (invalid || compatibility>1e-7) {
+  // The shift-equation defect has length weight -2.
+  if (invalid || compatibility>1e-7/units::length2) {
     std::ostringstream message;
     message << std::setprecision(17)
             << "Invalid block-owned scri RHS or normal compatibility: invalid_count="
-            << invalid << " compatibility=" << compatibility << " tolerance=1e-7";
+            << invalid << " compatibility=" << compatibility
+            << " tolerance=1e-7/length^2 (" << units::name << ")";
     throw std::runtime_error(message.str());
   }
   max_compatibility_=std::max(Real(0),compatibility);

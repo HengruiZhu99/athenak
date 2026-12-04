@@ -13,6 +13,7 @@
 #include "z4c_hyperboloidal/endpoint_state.hpp"
 #include "z4c_hyperboloidal/point_rhs.hpp"
 #include "z4c_hyperboloidal/surface_exchange.hpp"
+#include "z4c_hyperboloidal/units.hpp"
 #include "z4c_hyperboloidal/z4c_hyperboloidal.hpp"
 
 namespace z4c_hyperboloidal {
@@ -162,7 +163,8 @@ TaskStatus Z4cHyperboloidal::CalcRHS(Driver *driver, int stage, RHSSubset subset
              : SurfaceExchange::CachedKernel{surface_exchange_->BindKernel(),
                                              DvceArray2D<mapped::Jet>()};
   const bool shell_residual = ko_shell_residual;
-  const Real epsilon = ko, dt = active_step_dt > 0 ? active_step_dt : pmy_pack->pmesh->dt;
+  // ko is a dimensionless strength; the KO operator is a rate (length weight -1).
+  const Real epsilon = ko / units::length, dt = active_step_dt > 0 ? active_step_dt : pmy_pack->pmesh->dt;
   const int count = n[0];
   const int selected_count = selected.extent_int(0);
   // Keep each subset's halo dependencies. RHS storage holds KO only until the
@@ -204,7 +206,7 @@ TaskStatus Z4cHyperboloidal::CalcRHS(Driver *driver, int stage, RHSSubset subset
           const BlockPointReader reader{delta, c.m, c.k, c.j, c.i};
           Real beta[3];
           for (int a = 0; a < 3; ++a)
-            beta[a] = reader(22 + a) + refs(p)[22 + a].f - map.x[a];
+            beta[a] = reader(22 + a) + refs(p)[22 + a].f - map.x[a] / units::length;
           const bool affine =
               blocks(c.m).face < 0 && !(radial && surface.HasRadialRow(p));
           const auto shift = LogicalShift::Project(map, beta, affine);

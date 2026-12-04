@@ -7,11 +7,16 @@
 #include "z4c_hyperboloidal/point_rhs.hpp"
 #include "z4c_hyperboloidal/spherical_reference_3d.hpp"
 #include "z4c_hyperboloidal/central_z4c_configuration.hpp"
+#include "field_units.hpp"
 namespace h=z4c_hyperboloidal;
 int main() {
   h::CentralZ4cConfiguration cfg;cfg.compact_slicing_end=.97;
   auto p=cfg.Resolve().gauge;p.outer_lapse_damping=.25;
   h::SphericalReference3D reference(p);
+  // Residuals are made dimensionless: rates by RateToLegacy, the
+  // Hamiltonian constraint (length weight -2) by L^2, the conformal momentum covector
+  // and the shift jets (weight -1) by L.
+  const double L=h::units::length;
   double geometry=0,constraint=0,gauge=0;
   for(double r:{.971,.975,.98,.985,.99,.995,.997})
     for(double angle:{0.,.4,.9}) {
@@ -29,10 +34,10 @@ int main() {
       if(!std::isfinite(c.hamiltonian))throw std::runtime_error("nonfinite Hamiltonian");
       for(double v:c.momentum)if(!std::isfinite(v))
         throw std::runtime_error("nonfinite momentum");
-      for(int f=0;f<18;++f)geometry=fmax(geometry,fabs(rhs.rate[f]));
-      for(int f=18;f<31;++f)gauge=fmax(gauge,fabs(rhs.rate[f]));
-      constraint=fmax(constraint,fabs(c.hamiltonian));
-      for(double v:c.momentum)constraint=fmax(constraint,fabs(v));
+      for(int f=0;f<18;++f)geometry=fmax(geometry,h::test_units::RateToLegacy(f)*fabs(rhs.rate[f]));
+      for(int f=18;f<31;++f)gauge=fmax(gauge,h::test_units::RateToLegacy(f)*fabs(rhs.rate[f]));
+      constraint=fmax(constraint,L*L*fabs(c.hamiltonian));
+      for(double v:c.momentum)constraint=fmax(constraint,L*fabs(v));
     }
   // Without flat Omega, a user-specified gauge blend may still be inside its
   // unshifted region after the geometric CMC transition. Do not impose beta=-r
@@ -41,7 +46,7 @@ int main() {
   inner.profile.flat_radius=.99;inner.inner_begin=.995;inner.inner_end=.999;
   h::SphericalReference3D unshifted(inner);
   const auto &inside=unshifted.RadialJets(.98);
-  if(inside[0][9]!=0 || fabs(inside[1][9])>1e-12 || fabs(inside[2][9])>1e-9)
+  if(inside[0][9]!=0 || L*fabs(inside[1][9])>1e-12 || L*fabs(inside[2][9])>1e-9)
     throw std::runtime_error("analytic plateau jets bypassed the reference gauge blend");
   std::cout<<"CMC plateau geometry RHS="<<geometry<<" gauge RHS="<<gauge
            <<" constraints="<<constraint<<'\n';

@@ -146,6 +146,11 @@ std::string Identity(const Z4cHyperboloidal &p) {
     << (p.UsesMultirate()?"mrgark4":"rk4_classical")
     << ";real=" << sizeof(Real) << ";n=" << p.n[0] << ',' << p.n[1] << ',' << p.n[2]
     << ";overlap=" << p.overlap << ";nghost=" << p.nghost << std::hexfloat;
+  // The legacy convention keeps its identity byte-for-byte; any other convention is named,
+  // so that a checkpoint is only read by a build of the convention that wrote it.
+#ifndef Z4C_HYPERBOLOIDAL_LEGACY_UNITS
+  s << ";units=" << units::name;
+#endif
 #define HYP_ID(value) s << ";" #value "=" << value
   HYP_ID(p.ko);
   // Absent for a zero floor, which keeps earlier checkpoints byte-identical.

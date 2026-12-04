@@ -3,6 +3,7 @@
 #define Z4C_HYPERBOLOIDAL_POINT_RHS_HPP_
 
 #include "z4c_hyperboloidal/point_state.hpp"
+#include "z4c_hyperboloidal/units.hpp"
 
 namespace z4c_hyperboloidal {
 // Build the connection and combined Ricci tensor used in the bulk evolution.
@@ -205,8 +206,10 @@ KOKKOS_INLINE_FUNCTION BulkPointResult EvaluateBulkFieldJets(
   u.trace = SphericalPolicy::Scalar(load(13, false));
   u.theta = SphericalPolicy::Scalar(load(14, false));
   const Real r = SphericalPolicy::Radius(map.x);
-  u.trace.value -= 3;
-  u.alpha.value += (1 + r * r) / 2;
+  // Remove the storage offsets P+3/L, alpha-(1+r^2)/(2L), beta^i+x^i/L (L=units::length).
+  const Real L = units::length;
+  u.trace.value -= 3 / L;
+  u.alpha.value += (1 + r * r) / (2 * L);
   const auto vector = [&](int field, bool hessian, VectorJet<Real> &v) {
     for (int i = 0; i < 3; ++i) {
       const J q = load(field + i, hessian);
@@ -224,10 +227,10 @@ KOKKOS_INLINE_FUNCTION BulkPointResult EvaluateBulkFieldJets(
   vector(22, true, u.beta);
   vector(25, false, D);
   for (int i = 0; i < 3; ++i) {
-    u.alpha.d[i] += map.x[i];
-    u.alpha.dd[i][i] += 1;
-    u.beta.value[i] -= map.x[i];
-    u.beta.d[i][i] -= 1;
+    u.alpha.d[i] += map.x[i] / L;
+    u.alpha.dd[i][i] += 1 / L;
+    u.beta.value[i] -= map.x[i] / L;
+    u.beta.d[i][i] -= 1 / L;
   }
   return EvaluatePhysicalBulkPoint(map, u, B, D, params, source, forcing, &spatial_omega);
 }

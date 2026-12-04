@@ -1,0 +1,31 @@
+#!/bin/bash -l
+#PBS -A MHDTidal
+#PBS -l filesystems=home:flare
+#PBS -j oe
+# Unit-convention regression: the production executable (base), the converted code built in legacy
+# units (legacy) and in M0=1 (m0), each on the single-hole and binary N12 problems for 148 cycles.
+set -u
+ulimit -c 0
+cd "$PBS_O_WORKDIR"
+module load oneapi/release/2025.3.1
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+export ZE_FLAT_DEVICE_HIERARCHY=COMPOSITE ZE_ENABLE_PCI_ID_DEVICE_ORDER=1
+export ONEAPI_DEVICE_SELECTOR=level_zero:gpu MPIR_CVAR_ENABLE_GPU=1
+source ../../multirate-gpu-20261117-XRpdp0/mpi-gpu-cache.sh
+mkdir -p cache/{sycl,neo}
+export NEO_CACHE_DIR="$(realpath cache/neo)" SYCL_CACHE_DIR="$(realpath cache/sycl)"
+unset ZE_AFFINITY_MASK KOKKOS_TOOLS_LIBS KOKKOS_PROFILE_LIBRARY
+export ATHENA_MULTIRATE_CHECKSUM=abort
+hosts=$(sort -u "$PBS_NODEFILE" | paste -sd,)
+BASE=/lus/flare/projects/CompactBinaryMerger/hzhu/qc-spin05-20261202/athena-a0bb41bb3
+for prob in ${PROBS:-sh bin}; do
+  for kind in ${KINDS:-base legacy m0}; do
+    case $kind in base) exe=$BASE; deck=$prob-legacy.athinput;; legacy) exe=$PWD/../athena-legacy; deck=$prob-legacy.athinput;; m0) exe=$PWD/../athena-m0; deck=$prob-m0.athinput;; esac
+    d=$prob-$kind; [ -e $d/exit.txt ] && continue; mkdir -p $d
+    ( cd $d; timeout 900 mpiexec --hosts $hosts -n 24 -ppn 12 \
+      --cpu-bind=list:1-8:9-16:17-24:25-32:33-40:41-48:53-60:61-68:69-76:77-84:85-92:93-100 \
+      /opt/aurora/26.26.0/support/tools/mpi_wrapper_utils/gpu_tile_compact.sh $exe -i ../$deck > run.log 2>&1; echo $? > exit.txt )
+    echo "$d exit $(cat $d/exit.txt) cycles $(grep -c '^elapsed' $d/run.log)"
+  done
+done
+echo REGRESS-DONE

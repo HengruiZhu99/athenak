@@ -7,6 +7,7 @@
 #include "z4c_hyperboloidal/surface_exchange.hpp"
 #include "z4c_hyperboloidal/scri_reconstruction.hpp"
 #include "z4c_hyperboloidal/scri_geometry.hpp"
+#include "z4c_hyperboloidal/units.hpp"
 namespace z4c_hyperboloidal {
 std::array<Real,ScriHistory::count> SurfaceExchange::MeasureInvestigation() {
   using H=ScriHistory;
@@ -44,7 +45,7 @@ std::array<Real,ScriHistory::count> SurfaceExchange::MeasureInvestigation() {
       auto parts=DampedConformalRHS(map.x,u,omega,params,&metrics(q),&penrose(q));
       const bool damping=parts.valid;
       const auto trace=ScriRegularityTraces(u,omega,&metrics(q),&penrose(q));
-      const auto pole=TensorPoleNormalJet(u,omega,map.x,map.x,params.kappa1,params.kappa2,Real(1),params.outer_lapse_damping,true,true);
+      const auto pole=TensorPoleNormalJet(u,omega,map.x,map.x,params.kappa1,params.kappa2,Real(1),params.outer_lapse_damping/units::length,true,true);
       if(!reconstruction.valid || !rate.valid || !no_penalty.valid || !geometry.valid || !damping) {++bad;return;}
       Real signed_values[H::signed_count]{},absolute[H::absolute_count]{};
       signed_values[H::s_error]=sqrt(u.chi.value*geometry.Q)-1;
@@ -61,7 +62,7 @@ std::array<Real,ScriHistory::count> SurfaceExchange::MeasureInvestigation() {
       Real theta_n=0,p_n=0;
       for(int a=0;a<3;++a) {theta_n+=map.x[a]*u.theta.d[a];p_n+=map.x[a]*u.trace.d[a];}
       signed_values[H::theta_n]=theta_n;
-      signed_values[H::scalar_normal]=2*p_n+theta_n+6+3*geometry.N+2*geometry.L;
+      signed_values[H::scalar_normal]=2*p_n+theta_n+6/units::length+3*geometry.N/units::length+2*geometry.L;
       signed_values[H::N]=geometry.N;signed_values[H::L]=geometry.L;
       signed_values[H::p_t]=rate.rate[13];signed_values[H::theta_t]=rate.rate[14];
       signed_values[H::pen_s_t]=rate.speed_t-no_penalty.speed_t;
@@ -77,7 +78,7 @@ std::array<Real,ScriHistory::count> SurfaceExchange::MeasureInvestigation() {
       for(int a=0;a<3;++a) {
         absolute[H::reg_lambda]=fmax(absolute[H::reg_lambda],fabs(trace.lambda[a]));
         absolute[H::pole_lambda_h]=fmax(absolute[H::pole_lambda_h],fabs(parts.pole.lambda[a])*invh);
-        absolute[H::pole_beta_h]=fmax(absolute[H::pole_beta_h],fabs(params.restoring*(u.beta.value[a]+map.x[a]))*invh);
+        absolute[H::pole_beta_h]=fmax(absolute[H::pole_beta_h],fabs(params.restoring*(u.beta.value[a]+map.x[a]/units::length))*invh);
         absolute[H::pen_lambda]=fmax(absolute[H::pen_lambda],fabs(rate.rate[15+a]-no_penalty.rate[15+a]));
         for(int b=0;b<3;++b) {
           absolute[H::reg_a]=fmax(absolute[H::reg_a],fabs(trace.a[a][b]));

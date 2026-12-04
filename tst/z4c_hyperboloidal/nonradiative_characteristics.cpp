@@ -5,6 +5,7 @@
 #include "z4c_hyperboloidal/spherical_reference_3d.hpp"
 #include "z4c_hyperboloidal/spherical_policy.hpp"
 #include "z4c_hyperboloidal/central_z4c_configuration.hpp"
+#include "z4c_hyperboloidal/units.hpp"
 namespace h=z4c_hyperboloidal;
 int main(int argc,char **argv) {
   h::CentralZ4cConfiguration c;c.compact_slicing_end=.97;
@@ -26,6 +27,7 @@ int main(int argc,char **argv) {
     if(!(r>0 && r<1))throw std::invalid_argument("start radius must lie in (0,1)");
     constexpr int n=200;double step=(1-r)/n,sum=0;
     for(int k=0;k<n;++k)sum+=step/speed(r+(k+.5)*step);
-    std::cout<<r<<','<<speed(r)<<','<<sum<<','<<3*sum<<'\n';
+    // travel_code is a time in units of M0; travel_M=travel_code/units::mass (3/length).
+    std::cout<<r<<','<<speed(r)<<','<<sum<<','<<3*sum/h::units::length<<'\n';
   }
 }

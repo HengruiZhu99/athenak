@@ -451,7 +451,7 @@ void RemeshState::Install(Z4cHyperboloidal &p) const {
         jets[Fields::chi].f=FloorChiCandidate(jets[Fields::chi].f,floor,time,true,records(point));
         corrections(point)=1;
       }
-      bool finite=jets[Fields::chi].f>0&&(1+r*r)/2+jets[Fields::lapse].f>0;
+      bool finite=jets[Fields::chi].f>0&&(1+r*r)/(2*units::length)+jets[Fields::lapse].f>0;
       for(int f=0;f<Fields::count;++f) {
         finite=finite&&Kokkos::isfinite(jets[f].f);state(c.m,f,c.k,c.j,c.i)=jets[f].f;
       }

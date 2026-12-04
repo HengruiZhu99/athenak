@@ -11,6 +11,7 @@
 #include "driver/driver.hpp"
 #include "mesh/mesh.hpp"
 #include "z4c_hyperboloidal/spherical_policy.hpp"
+#include "z4c_hyperboloidal/units.hpp"
 #include "z4c_hyperboloidal/z4c_hyperboloidal.hpp"
 
 namespace z4c_hyperboloidal {
@@ -101,7 +102,7 @@ TaskStatus Z4cHyperboloidal::ExpRKUpdate(Driver *driver,int stage) {
         const Real determinant=a*(d*f-e*e)-b*(b*f-x*e)+x*(b*e-x*d);
         const Real r=SphericalPolicy::Radius(maps(p).x);
         bool valid=current(c.m,0,c.k,c.j,c.i)>0 &&
-            (1+r*r)/2+current(c.m,18,c.k,c.j,c.i)>0 &&
+            (1+r*r)/(2*units::length)+current(c.m,18,c.k,c.j,c.i)>0 &&
             a>0 && a*d-b*b>0 && determinant>0;
         for (int field=0;field<nvar;++field)
           valid=valid && Kokkos::isfinite(current(c.m,field,c.k,c.j,c.i));

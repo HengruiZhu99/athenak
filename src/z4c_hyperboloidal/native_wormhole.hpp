@@ -10,11 +10,18 @@
 #include <map>
 #include <stdexcept>
 #include <vector>
+#include "z4c_hyperboloidal/units.hpp"
 
 namespace z4c_hyperboloidal {
 // Host initialization only. Quadrature nodes integrate each requested radius;
 // there is no sampled radial field table or interpolation. Exact duplicate
 // radii may reuse an already evaluated point (common on spherical shells).
+// Length weights (units.hpp, L=units::length): compact radius r and the switch s are
+// dimensionless; areal radius R and mass +1; y=1/R, the map scale, the trace K, the
+// rescaled lapse and shift_ratio (= beta^r/r + 1/L) -1; chi and Ar 0. The slice has
+// K^theta_theta = -s/L, so the radial metric function is 1-2M/R+(s R/L)^2.
+// Factors of L are placed so that each product feeding a sum stays a product: with
+// L==1 the expressions then contract to the same fused operations as before.
 class NativeWormhole {
   friend class NativeBoostedWormhole;
  public:
@@ -22,7 +29,7 @@ class NativeWormhole {
   enum class TransitionProfile {bump, polynomial_c6};
   // Optional areal transition radii in mass units support initial-slice controls.
   // Defaults preserve the frozen 4M--8M initializer; no evolution gauge changes.
-  explicit NativeWormhole(double mass=1./3.,double tolerance=2e-13,
+  explicit NativeWormhole(double mass=units::mass,double tolerance=2e-13,
                           double transition_start_M=4,double transition_end_M=8,
                           TransitionProfile profile=TransitionProfile::bump,double compact_end=0)
       : mass_(mass),tol_(tolerance),r0_phys_(transition_start_M*mass),r1_phys_(transition_end_M*mass),
@@ -63,9 +70,10 @@ class NativeWormhole {
   size_t CachedRadii()const{return cache_.size();}
   Radial Point(double r){
     if(!(r>0&&r<=1))throw std::invalid_argument("native wormhole excludes puncture, includes scri");
-    if(r==1)return {1,0,-3,1,0,std::numeric_limits<double>::infinity()};
+    const double L=units::length;
+    if(r==1)return {1,0,-3/L,1/L,0,std::numeric_limits<double>::infinity()};
     auto found=cache_.find(r);if(found!=cache_.end())return found->second;
-    const double o=(1-r)*(1+r)/2;
+    const double o=(1-r)*(1+r)/(2*L);
     Radial v{};
     if(r<=r0_){
       const double rho=r/scale_,psi=1+mass_/(2*rho);
@@ -74,36 +82,37 @@ class NativeWormhole {
     }else if(compact_end_>0 && r<compact_end_){
       const auto mapped=CompactIntegrate(r,compact_shape_);const double y=mapped[0],R=1/y;
       const auto sw=CompactSwitch(r,compact_shape_);
-      const double a=std::sqrt(y*y-2*mass_*y*y*y+sw[0]*sw[0])/y;
-      v.chi=std::pow(r*y/o,2);v.ar=-2*r*sw[1]/(3*o*a);
-      v.trace=-3*sw[0]-r*sw[1]/a;v.lapse=o*PhysicalLapse(R,sw[0]);
+      const double a=std::sqrt(y*y-2*mass_*y*y*y+sw[0]*(sw[0]/(L*L)))/y;
+      v.chi=std::pow(r*y/o,2);v.ar=-2*r*sw[1]/(3*L*o*a);
+      v.trace=(-3*sw[0]-r*sw[1]/a)/L;v.lapse=o*PhysicalLapse(R,sw[0]);
       v.shift_ratio=mapped[1];v.areal=R;
     }else{
       const double y=Inverse(r),R=1/y;const auto s=Switch(R);
-      v.chi=std::pow(r*y/o,2);v.ar=-2*R*s[1]/(3*o);v.trace=-3*s[0]-R*s[1];
+      v.chi=std::pow(r*y/o,2);v.ar=-2*R*s[1]/(3*L*o);v.trace=(-3*s[0]-R*s[1])/L;
       v.lapse=o*PhysicalLapse(R,s[0]);v.shift_ratio=ShiftIntegral(R);v.areal=R;
     }
     if(!(v.chi>0&&v.lapse>0)||!std::isfinite(v.shift_ratio)||!std::isfinite(v.ar)||!std::isfinite(v.trace))
       throw std::runtime_error("nonfinite native initial data");
     cache_.emplace(r,v);return v;
   }
-  // Derivatives in the exact S=1 outer plateau, in the native Omega=(1-r²)/2
-  // frame. Differentiate y=1/R through y'=-sqrt(1+y²-2 M y³)/r, not through
+  // Derivatives in the exact S=1 outer plateau, in the native Omega=(1-r²)/(2L)
+  // frame. Differentiate y=1/R through y'=-sqrt(1/L²+y²-2 M y³)/r, not through
   // the quadrature/inversion tolerance. Order: chi, Ar, K, conformal lapse,
-  // shift_ratio. At scri chi=1+O((1-r)^3), alpha=(1+r²)/2+O((1-r)^3).
+  // shift_ratio. At scri chi=1+O((1-r)^3), alpha=(1+r²)/(2L)+O((1-r)^3).
   struct OuterDerivatives {std::array<double,5> first{},second{};};
   OuterDerivatives OuterRadialDerivatives(double r) {
     if(!(r>=OuterTransitionRadius()&&r<=1))
       throw std::invalid_argument("outer reference derivatives require S=1");
     OuterDerivatives out{};
-    if(r==1){out.first[3]=1;out.second[3]=1;return out;}
+    if(r==1){out.first[3]=1/units::length;out.second[3]=1/units::length;return out;}
     const auto v=Point(r);
-    const long double x=r,y=1.L/v.areal,m=mass_,o=(1-x*x)/2;
-    const long double F=std::sqrt(1+y*y-2*m*y*y*y);
+    const long double L=units::length;
+    const long double x=r,y=1.L/v.areal,m=mass_,o=(1-x*x)/(2*L);
+    const long double F=std::sqrt(1/(L*L)+y*y-2*m*y*y*y);
     const long double Fy=(y-3*m*y*y)/F;
     const long double Fyy=(1-6*m*y)/F-Fy*Fy/F;
     const long double yp=-F/x,ypp=F*(1+Fy)/(x*x);
-    const long double log_o=-x/o,log_opp=-1/o-log_o*log_o;
+    const long double log_o=-x/(L*o),log_opp=-1/(L*o)-log_o*log_o;
     const long double c1=2*(1/x+yp/y-log_o);
     const long double c2=2*(-1/(x*x)+ypp/y-yp*yp/(y*y)-log_opp);
     const long double a1=log_o+(Fy/F-1/y)*yp;
@@ -115,7 +124,8 @@ class NativeWormhole {
   std::array<double,31> Fields(const double x[3]){
     const double r=std::sqrt(x[0]*x[0]+x[1]*x[1]+x[2]*x[2]);
     const auto v=Point(r);std::array<double,31> q{};
-    q[0]=v.chi;q[13]=v.trace+3;q[18]=v.lapse-(1+r*r)/2;
+    const double L=units::length;
+    q[0]=v.chi;q[13]=v.trace+3/L;q[18]=v.lapse-(1+r*r)/(2*L);
     int field=7;
     for(int i=0;i<3;++i)for(int j=i;j<3;++j)
       q[field++]=1.5*v.ar*(x[i]*x[j]/(r*r)-(i==j?1./3.:0.));
@@ -142,11 +152,11 @@ class NativeWormhole {
   }
   std::array<double,2> CompactIntegrate(double target,double shape)const{
     if(!(target>=r0_&&target<=compact_end_))throw std::invalid_argument("invalid compact map radius");
-    using V=std::array<double,2>;
+    using V=std::array<double,2>;const double L=units::length;
     const auto rhs=[&](double r,const V&u){const auto s=CompactSwitch(r,shape);const double y=u[0];
-      const double F=std::sqrt(y*y-2*mass_*y*y*y+s[0]*s[0]);
+      const double F=std::sqrt(y*y-2*mass_*y*y*y+s[0]*(s[0]/(L*L)));
       if(!(F>0 && y>0))throw std::runtime_error("nonmonotone compact map");
-      return V{-F/r,-PhysicalLapse(1/y,s[0])*s[1]*y/F};};
+      return V{-F/r,-PhysicalLapse(1/y,s[0])*s[1]*y/F/L};};
     const auto rk=[&](double r,const V&u,double h){const auto a=rhs(r,u);
       V v{};for(int j=0;j<2;++j)v[j]=u[j]+h*a[j]/2;const auto b=rhs(r+h/2,v);
       for(int j=0;j<2;++j)v[j]=u[j]+h*b[j]/2;const auto c=rhs(r+h/2,v);
@@ -163,7 +173,7 @@ class NativeWormhole {
       // the estimated leading RK4 error. Do not shrink the budget with h again:
       // that can ask for a difference below roundoff and cause step collapse.
       const double budget=(tol_+2*std::numeric_limits<double>::epsilon())*
-          std::max({.01,std::abs(fine[0]),std::abs(fine[1])});
+          std::max({.01/L,std::abs(fine[0]),std::abs(fine[1])});
       if(error<=budget){for(int j=0;j<2;++j)u[j]=fine[j]+(fine[j]-whole[j])/15;r+=h;}
       const double factor=error>0?std::clamp(.8*std::pow(budget/error,.2),.2,2.):2.;h*=factor;
       if(-h<4*std::numeric_limits<double>::epsilon() && r>target+1e-14)
@@ -218,12 +228,14 @@ class NativeWormhole {
   }
   double Denominator(double y)const{
     const double s=y>0?Switch(1/y)[0]:1;
-    return y*y-2*mass_*y*y*y+s*s;
+    return y*y-2*mass_*y*y*y+s*(s/units::length2);
   }
   double Integral(double y)const{
     const double split=std::min(y,1/r1_phys_);
     const auto f=[&](double z){return 1/std::sqrt(Denominator(z));};
-    return Integrate(f,0,split,tol_*split)+Integrate(f,split,y,tol_*(y-split));
+    // The integral is dimensionless; y has weight -1, so the absolute tolerance carries L.
+    const double L=units::length;
+    return Integrate(f,0,split,tol_*split*L)+Integrate(f,split,y,tol_*(y-split)*L);
   }
   double Inverse(double r)const{
     const double target=-std::log(r);double lo=0,hi=1/r0_phys_,y=hi*target/j0_;
@@ -237,14 +249,15 @@ class NativeWormhole {
   }
   double PhysicalLapse(double R,double s)const{
     const double rho=(R-mass_+std::sqrt(R*(R-2*mass_)))/2,psi=1+mass_/(2*rho);
-    return (1-s)/(psi*psi)+s*std::sqrt(1-2*mass_/R+R*R);
+    return (1-s)/(psi*psi)+s*std::sqrt(1-2*mass_/R+R*(R/units::length2));
   }
   double ShiftIntegral(double lower)const{
     if(lower>=r1_phys_)return 0;
-    lower=std::max(lower,r0_phys_);
+    lower=std::max(lower,r0_phys_);const double L=units::length;
     const auto f=[&](double R){const auto s=Switch(R);
-      return PhysicalLapse(R,s[0])*s[1]/std::sqrt(1-2*mass_/R+R*R*s[0]*s[0]);};
-    return Integrate(f,lower,r1_phys_,tol_*(r1_phys_-lower));
+      return PhysicalLapse(R,s[0])*s[1]/std::sqrt(1-2*mass_/R+R*R*s[0]*(s[0]/(L*L)))/L;};
+    // The result has weight -1; the absolute tolerance tol*(interval) is brought to it.
+    return Integrate(f,lower,r1_phys_,tol_*(r1_phys_-lower)/(L*L));
   }
 };
 }

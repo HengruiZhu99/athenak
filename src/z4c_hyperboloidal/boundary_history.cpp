@@ -6,8 +6,19 @@
 #include "mesh/mesh.hpp"
 #include "z4c_hyperboloidal/surface_exchange.hpp"
 #include "z4c_hyperboloidal/point_rhs.hpp"
+#include "z4c_hyperboloidal/units.hpp"
 namespace z4c_hyperboloidal {
 constexpr int columns=20;
+// Maxima over scri; length weight in brackets, L=units::length.
+//  0 shift-equation defect [-2]      1 lapse residual * L^2 [0, legacy normalization]
+//  2 |alpha-1/L| [-1]                3 |beta+sqrt(chi Q) x/L| [-1]
+//  4 |chi Q-1| [0]                   5 |P+3/L| [-1]
+//  6 |Theta| [-1]                    7 |det g-1| [0]            8 |tr A| [0]
+//  9 Lambda regularity trace [0]    10 A regularity trace [0]
+// 11 chi pole numerator [-2]        12 P pole numerator [-3]   13 Theta pole numerator [-3]
+// 14 Lambda pole numerator [-2]     15 A pole numerator [-2]   16 lapse pole numerator [-3]
+// 17 |D-Lambda| at scri [0]         18 its mismatch with the bulk extrapolation [0]
+// 19 largest surface rate over all fields [mixed: weight of the field minus one]
 std::array<Real,20> SurfaceExchange::MeasureHistory() {
   auto &p=*module_;
   const auto samples=SampledJets();const auto maps=p.surface_geometry;
@@ -40,7 +51,7 @@ std::array<Real,20> SurfaceExchange::MeasureHistory() {
       }
       const auto traces=ScriRegularityTraces(u,omega,&metrics(q),&penrose(q));
       const auto pole=TensorPoleNormalJet(u,omega,map.x,map.x,params.kappa1,params.kappa2,
-                                             Real(1),params.outer_lapse_damping,true,true);
+                                             Real(1),params.outer_lapse_damping/units::length,true,true);
       Real Q=0,traceA=0;
       for(int a=0;a<3;++a)for(int b=0;b<3;++b) {
         Q+=metrics(q).inverse[a][b]*map.x[a]*map.x[b];
@@ -50,13 +61,13 @@ std::array<Real,20> SurfaceExchange::MeasureHistory() {
       const Real det=g[0][0]*(g[1][1]*g[2][2]-g[1][2]*g[2][1])
         -g[0][1]*(g[1][0]*g[2][2]-g[1][2]*g[2][0])
         +g[0][2]*(g[1][0]*g[2][1]-g[1][1]*g[2][0]);
-      measured(q,2)=fabs(u.alpha.value-1);
-      measured(q,4)=fabs(u.chi.value*Q-1);measured(q,5)=fabs(u.trace.value+3);
+      measured(q,2)=fabs(u.alpha.value-1/units::length);
+      measured(q,4)=fabs(u.chi.value*Q-1);measured(q,5)=fabs(u.trace.value+3/units::length);
       measured(q,6)=fabs(u.theta.value);measured(q,7)=fabs(det-1);measured(q,8)=fabs(traceA);
       measured(q,11)=fabs(parts.pole.chi);measured(q,12)=fabs(parts.pole.trace);
       measured(q,13)=fabs(parts.pole.theta);measured(q,16)=fabs(pole.lapse.value);
       for(int a=0;a<3;++a) {
-        measured(q,3)=fmax(measured(q,3),fabs(u.beta.value[a]+sqrt(u.chi.value*Q)*map.x[a]));
+        measured(q,3)=fmax(measured(q,3),fabs(u.beta.value[a]+sqrt(u.chi.value*Q)*map.x[a]/units::length));
         measured(q,9)=fmax(measured(q,9),fabs(traces.lambda[a]));
         measured(q,14)=fmax(measured(q,14),fabs(parts.pole.lambda[a]));
         const Real C=edge(c.face,25+a,c.k,c.j)-edge(c.face,15+a,c.k,c.j);

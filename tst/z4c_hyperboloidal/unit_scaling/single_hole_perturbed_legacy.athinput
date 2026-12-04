@@ -1,0 +1,112 @@
+<job>
+basename = single
+
+<mesh>
+nghost = 4
+nx1 = 36
+nx2 = 36
+nx3 = 36
+x1min = -.2
+x1max = .2
+x2min = -.2
+x2max = .2
+x3min = -.2
+x3max = .2
+ix1_bc = mapped
+ox1_bc = mapped
+ix2_bc = mapped
+ox2_bc = mapped
+ix3_bc = mapped
+ox3_bc = mapped
+
+<meshblock>
+nx1 = 12
+nx2 = 12
+nx3 = 12
+
+<mesh_atlas>
+type = cubed_sphere
+spherical_inner_radius = .18
+shell_radii = .24,.32,.40,.48,.56,.64,.72,.80,.88,.94,1
+shell_radial_blocks = 1,1,1,1,1,1,1,1,1,2,4
+evolved_overlap = 3
+outer_endpoint_grid = true
+
+<time>
+cfl_number = .2
+evolution = dynamic
+integrator = rk4_classical
+tlim = 7
+nlim = 4
+ndiag = 1
+dt = 0.000234609609609609613
+<problem>
+pgen_name = z4c_hyperboloidal_puncture
+<z4c_hyperboloidal>
+agreement_kappa = 1
+agreement_taper_width = 0.015
+overlap_mode = agreement_full
+residual_weight = regular_c6
+weight_inner = .30
+weight_outer = .55
+inner_z4c_radius_M = 20
+compact_slicing_end = .97
+outer_lapse_damping = .25
+ko = .1
+ko_angular_floor = 0.65
+ko_angular_begin = 0.55
+ko_angular_full = 0.65
+ko_angular_fade = 0.91
+ko_angular_end = 0.96
+ko_shell_residual = true
+chi_floor = 1e-10
+test_perturbation = 1e-4
+scri_penalty = .5
+rhs_workgroup_size = 16
+split_bulk_jets = true
+<fastflow>
+num_horizons = 1
+lmax = 12
+ntheta = 24
+flow_iterations_0 = 300
+flow_alpha_beta_const_0 = .1
+initial_radius_0 = .02
+mass_tol_0 = 1e-10
+expansion_rms_tol_0 = 1e-3
+center_x_0 = 0
+center_y_0 = 0
+center_z_0 = 0
+use_puncture_0 = -1
+npunct = 0
+start_time_0 = 0
+stop_time_0 = 7
+<multirate>
+balance = auto
+complete_local_batches = true
+send_cache_mib = 96
+receive_cache_mib = 384
+coalesce_stage_packets = true
+prepost_exchanges = true
+progress_during_rhs = true
+fused_rhs = true
+
+<output1>
+file_type = hst
+hyperboloidal_scri = true
+dcycle = 1
+data_format = %.17e
+hyperboloidal_scri_investigation = true
+<output20>
+file_type = scri
+id = scri
+dcycle = 1
+nodal = true
+modes = true
+lmax = 8
+boundary_diagnostics = true
+unit_description = geometric code units, M0=1/3, single Schwarzschild wormhole
+
+<output2>
+file_type = rst
+dcycle = 4
+single_file_per_rank = false

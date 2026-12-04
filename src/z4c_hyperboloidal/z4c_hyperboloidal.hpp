@@ -22,6 +22,7 @@
 #include "z4c_hyperboloidal/scri_history.hpp"
 #include "z4c_hyperboloidal/spherical_reference_3d.hpp"
 #include "z4c_hyperboloidal/rhs_subset.hpp"
+#include "z4c_hyperboloidal/units.hpp"
 
 class Driver;
 class MeshBlockPack;
@@ -74,7 +75,10 @@ class Z4cHyperboloidal {
   static constexpr int nvar=Fields::count;
   int n[3], storage[3], origin, overlap, nghost;
   int nblocks, nfaces, npoints, nsurface_points;
+  // ko and penalty are dimensionless strengths: the rates they scale are formed with a
+  // factor 1/units::length where they are applied. requested_dt and dtnew are times (M0).
   Real ko, chi_floor, penalty, requested_dt, dtnew;
+  Real test_perturbation=0;  // regression aid: unit-covariant initial perturbation
   AngularKOFloor ko_angular;
   bool ko_shell_residual=false, restart_with_new_dissipation=false;
   // evolve_all_components: gzz and Azz are evolved and the algebraic constraints projected.

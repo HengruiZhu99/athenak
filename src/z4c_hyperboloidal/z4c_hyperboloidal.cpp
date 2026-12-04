@@ -91,6 +91,18 @@ Z4cHyperboloidal::Z4cHyperboloidal(MeshBlockPack *ppack, ParameterInput *pin)
     throw std::invalid_argument("Angular KO floor needs 0<=strength<=1 and "
                                 "0<=begin<full<=fade<end");
   chi_floor=pin->GetOrAddReal("z4c_hyperboloidal","chi_floor",1e-10);
+  test_perturbation=pin->GetOrAddReal("z4c_hyperboloidal","test_perturbation",0);
+  // A deck may state the reference mass its dimensional entries (times, masses, tolerances)
+  // were written for. A deck written for the other convention is refused, not reinterpreted.
+  if (pin->DoesParameterExist("z4c_hyperboloidal","reference_mass")) {
+    const Real deck_mass=pin->GetReal("z4c_hyperboloidal","reference_mass");
+    if (!(std::fabs(deck_mass-units::mass)<=1e-12*units::mass)) {
+      std::cout<<"### FATAL ERROR in "<<__FILE__<<" at line "<<__LINE__<<std::endl
+               <<"<z4c_hyperboloidal>/reference_mass="<<deck_mass<<" but this executable uses "
+               <<units::name<<std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+  }
   penalty=pin->GetOrAddReal("z4c_hyperboloidal","scri_penalty",0.5);
   const auto &grid = pm->mesh_size;
   const Real coarse_dx = std::min({grid.dx1, grid.dx2, grid.dx3});
@@ -101,8 +113,10 @@ Z4cHyperboloidal::Z4cHyperboloidal(MeshBlockPack *ppack, ParameterInput *pin)
       if (leaf.chart_id == 0) depth = std::max(depth, leaf.level - pm->root_level);
     }
   }
-  requested_dt = pin->GetOrAddReal("time", "dt", std::ldexp(pm->cfl_no * coarse_dx,
-                                                             -depth));
+  // Coordinate speeds are of order 1/units::length, so the step that realizes cfl_number on
+  // the dimensionless grid spacing is a time of length weight +1. An explicit dt is in M0.
+  requested_dt = pin->GetOrAddReal("time", "dt",
+      std::ldexp(pm->cfl_no * coarse_dx * units::length, -depth));
   if (!std::isfinite(ko) || ko<0 || !std::isfinite(chi_floor) || chi_floor<0 ||
       !std::isfinite(penalty) || penalty<0 || !std::isfinite(requested_dt) ||
       requested_dt<=0) throw std::invalid_argument("Invalid hyperboloidal numerical policy");
@@ -150,6 +164,7 @@ Z4cHyperboloidal::Z4cHyperboloidal(MeshBlockPack *ppack, ParameterInput *pin)
     if (pin->DoesParameterExist("z4c_hyperboloidal",key))
       throw std::invalid_argument(std::string("Obsolete masked-overlap parameter: ")+key);
   agreement.inner=pm->atlas->SphericalInnerRadius();
+  // Dimensionless: the penalty rate is agreement_kappa/units::length (OverlapAgreementPlan).
   agreement.kappa=pin->GetOrAddReal("z4c_hyperboloidal","agreement_kappa",1);
   agreement.taper_width=pin->GetOrAddReal("z4c_hyperboloidal","agreement_taper_width",.015);
   if (!(agreement.inner>0 && agreement.kappa>0 && std::isfinite(agreement.kappa)
@@ -399,6 +414,28 @@ void Z4cHyperboloidal::InitializeReference() {
       const auto c=surf(p);
       for (int f=0;f<nvar;++f) edge(c.face,f,c.k,c.j)=srefs(p)[f].f;
     });
+  if (test_perturbation!=0) {
+    // Regression aid only (see tst/z4c_hyperboloidal/unit_scaling): a smooth perturbation of
+    // every evolved field that carries the length weight of the field, so that runs in the two
+    // unit conventions describe the same state. It does not satisfy the constraints.
+    const Real amp=test_perturbation, length=units::length;
+    auto map=geometry; auto smap=surface_geometry;
+    auto bump=KOKKOS_LAMBDA(const Real x[3],int f) {
+      const Real r=std::sqrt(x[0]*x[0]+x[1]*x[1]+x[2]*x[2]),z=(r-Real(.8))/Real(.12);
+      const Real w=(f==13||f==14||f==18||(f>=22&&f<25)) ? 1/length : ((f>=19&&f<22) ? length : 1);
+      return amp*w*std::exp(-z*z)*(1+Real(.3)*x[0]+Real(.2)*x[1]*x[2])*std::cos(Real(1.7)*f+Real(.3));
+    };
+    Kokkos::parallel_for("hyperboloidal test perturbation",Kokkos::RangePolicy<>(0,npoints),
+      KOKKOS_LAMBDA(int p) {
+        const auto c=list(p);
+        for (int f=0;f<28;++f) state(c.m,f,c.k,c.j,c.i)+=bump(map(p).x,f);
+      });
+    Kokkos::parallel_for("hyperboloidal test perturbation scri",
+      Kokkos::RangePolicy<>(0,nsurface_points),KOKKOS_LAMBDA(int p) {
+        const auto c=surf(p);
+        for (int f=0;f<28;++f) edge(c.face,f,c.k,c.j)+=bump(smap(p).x,f);
+      });
+  }
   FormResidual();
   initialized_=true;
 }

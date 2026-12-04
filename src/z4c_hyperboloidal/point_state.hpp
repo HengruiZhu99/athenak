@@ -4,6 +4,7 @@
 
 #include "z4c_hyperboloidal/fields.hpp"
 #include "z4c_hyperboloidal/spherical_policy.hpp"
+#include "z4c_hyperboloidal/units.hpp"
 
 namespace z4c_hyperboloidal {
 // Non-owning native pack readers. Their indices are always (block,field,k,j,i).
@@ -272,7 +273,7 @@ KOKKOS_INLINE_FUNCTION PointState BuildPointState(
     IndependentFields independent = {}) {
   PointState out;
   Real beta[3]{};
-  for (int a = 0; a < 3; ++a) beta[a] = q(22 + a) + reference[22 + a].f - map.x[a];
+  for (int a = 0; a < 3; ++a) beta[a] = q(22 + a) + reference[22 + a].f - map.x[a] / Real(units::length);
   const auto shift = LogicalShift::Project(map, beta, affine);
   for (int f = 0; f < Fields::count; ++f) {
     if (!independent.Has(f)) continue;

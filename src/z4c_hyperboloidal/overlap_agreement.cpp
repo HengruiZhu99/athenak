@@ -111,7 +111,7 @@ void OverlapAgreementPlan::Rebuild(MeshBlockPack *pack,const Z4cHyperboloidal &p
   batches_.clear();
   Kokkos::Timer build_timer;
   const auto &mesh=*pack->pmesh;const int n=p.n[0],o=p.origin;
-  kappa_=p.agreement.kappa;
+  kappa_=p.agreement.kappa/units::length;
   independent_=p.independent;
   NativeDonorSelector selector(mesh,o,p.activity);
   dependency_edges_.clear();agreement_blocks_.clear();multirate_donors_.clear();
@@ -398,6 +398,11 @@ void OverlapAgreementPlan::AddRHS(const Z4cHyperboloidal &p,const BatchRows *bat
 
 std::array<Real,8> OverlapAgreementPlan::History() const {
   // Local sums; AthenaK history performs the standard rank reduction.
+  // Groups 2 and 4 mix length weights (A with P, Theta; lapse, shift with B). Each
+  // discrepancy is taken in units of the curvature radius: a field of weight w enters as
+  // L^-w times its discrepancy, so that all six sums are dimensionless coordinate-volume
+  // integrals and out[6], their decay rate under the penalty, has weight -1.
+  const Real length=units::length;
   std::array<Real,8> out{};const auto rows=rows_;const auto d=discrepancy_;const auto fields=fields_;
   const int nind=independent_.Count();
   for(int group=0;group<6;++group) {
@@ -408,7 +413,10 @@ std::array<Real,8> OverlapAgreementPlan::History() const {
         for(int f=0;f<nind;++f) {
           const int field=fields(f);
           const int g=field==0?0:field<7?1:field<15?2:field<18?3:field<25?4:5;
-          if(g==group)value+=rows(r).weight*d(r,f)*d(r,f);
+          const Real scale=field==Fields::trace || field==Fields::theta ||
+              field==Fields::lapse || (field>=Fields::shift && field<Fields::D) ? length
+              : (field>=Fields::B && field<Fields::shift) ? 1/length : Real(1);
+          if(g==group)value+=rows(r).weight*(scale*d(r,f))*(scale*d(r,f));
         }
       },sum);
     out[group]=sum;out[6]-=kappa_*sum;

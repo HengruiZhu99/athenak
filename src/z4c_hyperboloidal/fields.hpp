@@ -8,8 +8,10 @@
 
 namespace z4c_hyperboloidal {
 // Point values in the shared Cartesian tensor frame on every mesh chart.
-// These are not the 25-variable standard Z4c layout. Slot 13 is P+3,
-// where P=K-2*Theta; slot 18 and slots 22:24 have analytic offsets.
+// These are not the 25-variable standard Z4c layout. With L=units::length, slot 13 is
+// P+3/L, where P=K-2*Theta; slot 18 is alpha-(1+r^2)/(2L) and slots 22:24 are
+// beta^i+x^i/L. The names below are identifiers (AMR criteria, outputs, checkpoints)
+// and keep their L=1 spelling.
 struct Fields {
   static constexpr int count=31, independent_count=26;
   static constexpr int chi=0, metric=1, curvature=7, trace=13, theta=14;

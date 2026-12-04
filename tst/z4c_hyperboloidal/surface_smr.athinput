@@ -1,3 +1,4 @@
+# units: M0 = 1 (times in M0)
 # Outer shell SMR regression: refine the +X outer radial parent into eight leaves.
 # Its four outer children own four local surface patches; adjacent faces stay coarse.
 <job>
@@ -42,10 +43,11 @@ level = 1
 <time>
 cfl_number = .2
 evolution = static
-dt = 0.00046944203735617445
+dt = 0.0014083261120685234
 <problem>
 pgen_name = z4c_hyperboloidal_puncture
 <z4c_hyperboloidal>
+reference_mass = 1   # this deck is in units of M0; refused by a build in other units
 inner_z4c_radius_M = 20
 compact_slicing_end = .97
 outer_lapse_damping = .25

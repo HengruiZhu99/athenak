@@ -13,7 +13,7 @@ struct CentralZ4cConfiguration {
   double compact_slicing_end=0; // optional compact beta-profile; same inner scale
   double omega_fraction=.25, gauge_begin_fraction=.35, gauge_end_fraction=.65;
   double restoration_end_fraction=.85;
-  double plateau=.42;
+  double plateau=.42/units::length;
   struct Resolved {
     HyperbolicShiftParameters<double> gauge;
     double compact_radius, isotropic_scale, slicing_end;
@@ -30,7 +30,7 @@ struct CentralZ4cConfiguration {
         omega_fraction<gauge_begin_fraction && gauge_begin_fraction<gauge_end_fraction &&
         gauge_end_fraction<restoration_end_fraction && restoration_end_fraction<1))
       throw std::invalid_argument("invalid central configuration ordering");
-    NativeWormhole map(1./3.,2e-13,inner_z4c_radius_M,
+    NativeWormhole map(units::mass,2e-13,inner_z4c_radius_M,
         slicing_end_ratio*inner_z4c_radius_M,NativeWormhole::TransitionProfile::polynomial_c6,compact_slicing_end);
     Resolved out{};
     out.compact_radius=map.InnerRadius();out.isotropic_scale=map.IsotropicScale();

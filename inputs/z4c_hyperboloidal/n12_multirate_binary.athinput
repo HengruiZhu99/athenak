@@ -1,3 +1,4 @@
+# units: M0 = 1 (times in M0)
 # N12 head-on binary on the refined cubed-sphere mesh.
 # This export uses nonuniform base shell edges. MPI placement is computed at startup.
 
@@ -57,7 +58,7 @@ evolution = dynamic
 integrator = mrgark4
 cfl_number = .2
 nlim = 223
-tlim = 4
+tlim = 12.0
 ndiag = 1
 
 <problem>
@@ -65,6 +66,7 @@ pgen_name = z4c_hyperboloidal_binary
 binary_file = /lus/flare/projects/CompactBinaryMerger/hzhu/n12-radial-blocks-20261117/data/block-0.hbi
 
 <z4c_hyperboloidal>
+reference_mass = 1   # this deck is in units of M0; refused by a build in other units
 residual_weight = regular_c6
 weight_inner = .30
 weight_outer = .55
@@ -102,4 +104,4 @@ nodal = true
 modes = true
 lmax = 8
 boundary_diagnostics = true
-unit_description = geometric code units, M0=1/3
+unit_description = geometric code units, M0=1

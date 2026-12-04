@@ -9,6 +9,7 @@
 #include "z4c_hyperboloidal/residual_weight.hpp"
 #include "z4c_hyperboloidal/conformal_profile.hpp"
 #include "z4c_hyperboloidal/cartesian_inner_adjustment.hpp"
+#include "z4c_hyperboloidal/units.hpp"
 
 namespace z4c_hyperboloidal {
 // Pinned N12 formulation choices; independent of legacy build flags. Keeping
@@ -25,10 +26,10 @@ constexpr bool direct_outer=true, inner_telegrapher=true;
 constexpr double normalized_inner_spatial_scale=.306142283363079;
 
 // telegrapher_lapse b99e27f, g1_bhahaha_L5: mass-scaled parameters.
-// Our puncture mass is 1/3 in coordinate units. B stores a physical covector
+// The puncture mass is units::mass. B stores a physical covector
 // in the inner plateau; the same Cartesian slots interpolate to donor B outside.
 struct InnerTelegrapher {
-  static constexpr double mass=1./3., begin=late_inner_gauge?.4:.2, end=direct_outer&&!short_inner_gauge?.9:.56;
+  static constexpr double mass=units::mass, begin=late_inner_gauge?.4:.2, end=direct_outer&&!short_inner_gauge?.9:.56;
   static constexpr double tau=.1*mass, kappa=.2*mass;
   static constexpr double shift_gamma=normalized_inner_shift ? normalized_inner_spatial_scale*normalized_inner_spatial_scale : 1., shift_eta=2./mass, kappa1=.01/mass;
   static constexpr double chi_guard=1.e-5;
@@ -80,11 +81,14 @@ template<class T> struct HyperbolicShiftParameters {
   bool cartesian_chi_guard=false;
   // Opt-in configured windows; negative sentinel preserves frozen arithmetic.
   T coefficient_begin=-1, coefficient_end=-1, restoration_begin=-1, restoration_end=-1;
-  T bulk_mu = 4, ratio = 2, damping = 1, restoring = 4;
-  // Constant part of the outer lapse relaxation; central telegrapher is unchanged.
+  // Dimensionful defaults carry their power of the curvature radius units::length.
+  T bulk_mu = T(4/units::length2), ratio = 2, damping = T(1/units::length),
+    restoring = T(4/units::length2);
+  // Constant part of the outer lapse relaxation, in units of 1/units::length; central
+  // telegrapher is unchanged.
   T outer_lapse_damping = 1;
-  T kappa = T(.005), tau = T(.02), epsilon = T(1.e-4);
-  T inner_z4 = 8, kappa1 = 4, kappa2 = T(-.99);
+  T kappa = T(.005*units::length2), tau = T(.02*units::length), epsilon = T(1.e-4);
+  T inner_z4 = T(8/units::length), kappa1 = T(4/units::length), kappa2 = T(-.99);
   void Validate() const {
     profile.Validate();
     if(!std::isfinite(reference_compact_end)||reference_compact_end<0||reference_compact_end>=1)
@@ -143,7 +147,7 @@ template<class T> KOKKOS_INLINE_FUNCTION
 HyperbolicCoefficients<T> ShiftCoefficients(T r, T alpha, T chi,
     const HyperbolicShiftParameters<T> &p = {}) {
   HyperbolicCoefficients<T> c{};
-  c.omega=p.profile.Radial(r).value; c.reference_alpha=(1+r*r)/2;
+  c.omega=p.profile.Radial(r).value; c.reference_alpha=(1+r*r)/(2*T(units::length));
   c.inner=InnerTelegrapherWeight(r,p.inner_begin,p.inner_end); c.inner_gamma=InnerShiftGamma(alpha,chi,c.omega,p);
   const T width=p.coefficient_begin>=0 ? p.coefficient_end-p.coefficient_begin : T(.24);
   const T y=p.coefficient_begin>=0 ? (p.coefficient_end-r)/width : (T(.8)-r)/T(.24);
@@ -164,14 +168,14 @@ HyperbolicCoefficients<T> ShiftCoefficients(T r, T alpha, T chi,
   c.collar=broad_smooth_a ? SmoothCollar((r-T(.6))/T(.3)) : wide_restoring_collar ? SmoothCollar((r-T(.7))/T(.2)) : SmoothCollar((r-T(.8))/T(.1));
   if(p.restoration_begin>=0)
     c.collar=SmoothCollar((r-p.restoration_begin)/(p.restoration_end-p.restoration_begin));
-  c.F=alpha*alpha+4*c.omega*c.omega*alpha;
+  c.F=alpha*alpha+4*T(units::length)*c.omega*c.omega*alpha;
   c.eta=(1+p.epsilon)*alpha/(alpha+p.epsilon*c.reference_alpha);
   // w*C == 0 exactly: the donor's radial-g term in mu_separated never
   // contributes to the blended coefficient. No direction or radial metric
   // component is necessary. This is identical to the coefficient-four donor.
   c.mu=(1-c.collar)*p.bulk_mu+c.collar*T(.75)*p.ratio*chi*c.F;
   if constexpr(direct_outer) c.mu=T(.75)*p.ratio*chi*c.F;
-  c.xi=p.outer_lapse_damping+2*pow(1-r*r,4);
+  c.xi=(p.outer_lapse_damping+2*pow(1-r*r,4))/T(units::length);
   return c;
 }
 
@@ -187,10 +191,11 @@ T GaugeLapseSpeedSquared(T alpha,T chi,const HyperbolicCoefficients<T>&c,T Q,T E
     return (chi*((1-s)*c.F+s*2*o*alpha)
         +s*s*guard*T(InnerTelegrapher::kappa/InnerTelegrapher::tau))*Q;
   }
-  if (c.inner==0) return chi*(c.F*Q+c.eta*(p.kappa/p.tau)*c.w*c.w*E);
+  const T L3=T(units::length2*units::length);  // donor B/lapse coupling, length weight
+  if (c.inner==0) return chi*(c.F*Q+c.eta*(p.kappa/p.tau)*c.w*c.w*E/L3);
   const T s=c.inner,o=c.omega,guard=fmax(o*o*chi,p.inner_chi_guard);
   const T lapse_k=(1-s)*c.F+s*2*o*alpha;
-  const T lapse_b=(1-s)*c.eta*chi*c.w*E+s*o*guard*Q;
+  const T lapse_b=(1-s)*c.eta*chi*c.w*E/L3+s*o*guard*Q;
   const T b_lapse=(1-s)*p.kappa*c.w/p.tau+s*T(InnerTelegrapher::kappa/InnerTelegrapher::tau)/o;
   return chi*lapse_k*Q+lapse_b*b_lapse;
 }
@@ -225,9 +230,9 @@ template<class T> KOKKOS_INLINE_FUNCTION
 T AllDirectionShiftLapseGap(const T g[3][3],T chi,
     const HyperbolicCoefficients<T> &c,const HyperbolicShiftParameters<T> &p={}) {
   if (c.inner==0 && direct_outer) return 4*c.mu/3-chi*c.F;
-  if (c.inner==0) return 4*c.mu/3-chi*c.F-chi*c.eta*p.kappa*c.w*c.w/p.tau*LargestMetricEigenvalue(g);
-  // Recover alpha from F=alpha^2+4 Omega^2 alpha without cancellation.
-  const T q=2*c.omega*c.omega;
+  if (c.inner==0) return 4*c.mu/3-chi*c.F-chi*c.eta*p.kappa*c.w*c.w/p.tau*LargestMetricEigenvalue(g)/T(units::length2*units::length);
+  // Recover alpha from F=alpha^2+4 length Omega^2 alpha without cancellation.
+  const T q=2*T(units::length)*c.omega*c.omega;
   const T alpha=c.F/(sqrt(q*q+c.F)+q);
   return GaugeShiftSpeedSquared(c,T(1))-GaugeLapseSpeedSquared(alpha,chi,c,T(1),LargestMetricEigenvalue(g),p);
 }
@@ -265,17 +270,18 @@ HyperbolicGaugeParts<T> DonorHyperbolicGauge(const T x[3], const Z4cJet<T> &u,
   const T r=sqrt(r2),alpha=u.alpha.value,chi=u.chi.value;
   const auto c=ShiftCoefficients(r,alpha,chi,p);
   const T da=alpha-c.reference_alpha;
-  out.lapse_regular=r2;
-  out.lapse_pole=-c.F*(u.trace.value+3)-2*c.xi*alpha*da
-      +16*pow(c.omega,4)*r2*da/c.reference_alpha;
+  const T L=T(units::length);
+  out.lapse_regular=r2/(L*L);
+  out.lapse_pole=-c.F*(u.trace.value+3/L)-2*c.xi*alpha*da
+      +16*L*pow(c.omega,4)*r2*da/c.reference_alpha;
   for (int i=0;i<3;++i) {
     const T dw=r>0 ? c.dw_dr*x[i]/r : T(0);
     out.lapse_regular+=u.beta.value[i]*u.alpha.d[i]
-        +c.eta*chi*(c.w*B.d[i][i]+dw*B.value[i]);
-    out.lapse_pole+=x[i]*(alpha*u.beta.value[i]+c.reference_alpha*x[i]);
-    out.shift_regular[i]=-x[i]+c.mu*D[i];
-    out.shift_pole[i]=zero_shift_restoration ? T(0) : -p.restoring*c.collar*(u.beta.value[i]+x[i]);
-    out.flux_rate[i]=(p.kappa*c.w*(u.alpha.d[i]-x[i])-B.value[i])/p.tau;
+        +c.eta*chi*(c.w*B.d[i][i]+dw*B.value[i])/(L*L*L);
+    out.lapse_pole+=x[i]*(alpha*u.beta.value[i]+c.reference_alpha*x[i]/L)/L;
+    out.shift_regular[i]=-x[i]/(L*L)+c.mu*D[i];
+    out.shift_pole[i]=zero_shift_restoration ? T(0) : -p.restoring*c.collar*(u.beta.value[i]+x[i]/L);
+    out.flux_rate[i]=(p.kappa*c.w*(u.alpha.d[i]-x[i]/L)-B.value[i])/p.tau;
     for (int j=0;j<3;++j) {
       out.shift_regular[i]+=u.beta.value[j]*u.beta.d[j][i];
       out.flux_rate[i]+=u.beta.value[j]*B.d[j][i];
@@ -304,7 +310,7 @@ HyperbolicGaugeParts<T> OuterHyperbolicGauge(const T x[3],const Z4cJet<T>&u,
     // restoring source. For r>=.9 this is identical to the original source,
     // including the scri pole and dependent-D limiting equation.
     if constexpr(shared_restoration)
-      out.shift_pole[i]=-p.restoring*(u.beta.value[i]+x[i]);
+      out.shift_pole[i]=-p.restoring*(u.beta.value[i]+x[i]/T(units::length));
     out.flux_rate[i]=-B.value[i]/p.tau;
     for(int j=0;j<3;++j)out.flux_rate[i]+=u.beta.value[j]*B.d[j][i];
     out.valid=out.valid&&Kokkos::isfinite(out.flux_rate[i]);
@@ -331,15 +337,15 @@ KOKKOS_INLINE_FUNCTION HyperbolicGaugeParts<T> HyperbolicGauge(
   if(s<1) out=OuterHyperbolicGauge(x,u,B,D,p);
   else out.valid=u.alpha.value>0&&u.chi.value>0;
   const auto omega = spatial_omega ? *spatial_omega : p.profile.At(x);
-  const T o=p.profile.flat ? omega.omega : (1-r2)/2,alpha=u.alpha.value/o;
+  const T o=p.profile.flat ? omega.omega : (1-r2)/(2*T(units::length)),alpha=u.alpha.value/o;
   const auto g=metric_geometry ? *metric_geometry : Geometry(u.metric);
   if (!g.valid || !(o>0)) {out.valid=false;return out;}
   const T chi=fmax(o*o*u.chi.value,p.inner_chi_guard);
   T lapse=-2*u.alpha.value*u.trace.value;
   for(int i=0;i<3;++i) {
-    lapse+=u.beta.value[i]*((p.profile.flat ? u.alpha.d[i]-alpha*omega.gradient[i] : u.alpha.d[i]+alpha*x[i]));
+    lapse+=u.beta.value[i]*((p.profile.flat ? u.alpha.d[i]-alpha*omega.gradient[i] : u.alpha.d[i]+alpha*x[i]/T(units::length)));
     for(int j=0;j<3;++j)lapse+=o*chi*g.inverse[i][j]*B.d[i][j];
-    T flux=(T(InnerTelegrapher::kappa)*((p.profile.flat ? u.alpha.d[i]-alpha*omega.gradient[i] : u.alpha.d[i]+alpha*x[i]))/o-B.value[i])/T(InnerTelegrapher::tau);
+    T flux=(T(InnerTelegrapher::kappa)*((p.profile.flat ? u.alpha.d[i]-alpha*omega.gradient[i] : u.alpha.d[i]+alpha*x[i]/T(units::length)))/o-B.value[i])/T(InnerTelegrapher::tau);
     T shift=InnerShiftGamma(u.alpha.value,u.chi.value,o,p)*u.lambda.value[i]-T(InnerTelegrapher::shift_eta)*u.beta.value[i];
     for(int j=0;j<3;++j) {flux+=u.beta.value[j]*B.d[j][i];shift+=u.beta.value[j]*u.beta.d[j][i];}
     out.flux_rate[i]=(1-s)*out.flux_rate[i]+s*flux;
@@ -431,7 +437,7 @@ KOKKOS_INLINE_FUNCTION Z4cRHSParts<T> InnerPlateauRHS(
 // derivative/dissipation policy. No metric-built connection enters this rate.
 template<class T> KOKKOS_INLINE_FUNCTION
 bool HyperbolicAuxiliaryRate(const Z4cJet<T> &u,const VectorJet<T> &D,
-    const T lambda_rhs[3],T rate[3],T damping=T(1)) {
+    const T lambda_rhs[3],T rate[3],T damping=T(1/units::length)) {
   bool valid=true;
   for (int i=0;i<3;++i) {
     rate[i]=lambda_rhs[i]-damping*D.value[i];

@@ -1,3 +1,4 @@
+# units: M0 = 1 (times in M0)
 # Bounded four-cycle binary evolution with native chi-minimum AMR.
 # First export this same initial mesh with binary_initialize.athinput.
 # Set problem/binary_directory and binary_identity to the verified export.
@@ -70,15 +71,16 @@ cfl_number = .2
 evolution = dynamic
 integrator = rk4_classical
 nlim = 4
-tlim = 1
+tlim = 3.0
 ndiag = 1
-dt = 0.0005208333333333333
+dt = 0.0015625
 <problem>
 pgen_name = z4c_hyperboloidal_binary
 binary_prepare = false
 binary_directory = binary-data
 binary_identity = 6a2dcfc395c6a466ac5688b4fb6763a3040e5fcf2eca893500d95dfa208defc0
 <z4c_hyperboloidal>
+reference_mass = 1   # this deck is in units of M0; refused by a build in other units
 residual_weight = regular_c6
 weight_inner = .30
 weight_outer = .55

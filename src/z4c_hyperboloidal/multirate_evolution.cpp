@@ -23,6 +23,7 @@
 #include "z4c_hyperboloidal/mapped_halo.hpp"
 #include "z4c_hyperboloidal/surface_exchange.hpp"
 #include "z4c_hyperboloidal/point_rhs.hpp"
+#include "z4c_hyperboloidal/units.hpp"
 
 namespace z4c_hyperboloidal {
 namespace mr = time_integration::multirate;
@@ -1048,7 +1049,7 @@ void MultirateEvolution::Impl::Reconstruct(const std::vector<int>& slots,
           state(point.m, f, point.k, point.j, point.i) = values[f];
         if constexpr (accepted) {
           const Real radius = SphericalPolicy::Radius(x);
-          const Real lapse = values[Fields::lapse] + (1 + radius * radius) / 2;
+          const Real lapse = values[Fields::lapse] + (1 + radius * radius) / (2 * units::length);
           if (!(values[Fields::chi] > 0 && lapse > 0)) ++bad;
         } else {
           const Real r2 = weight.Value(x);
@@ -1212,7 +1213,8 @@ void ReconstructDonors(const Output& output, int begin, int end, const Metadata&
           const Real speed = sqrt(values[0] * Q);
           values[18] = 0;
           for (int a = 0; a < 3; ++a) {
-            values[22 + a] = (1 - speed) * meta.x[a];
+            // beta = -speed x / length on scri (lapse 1/length); slot 22+a stores beta + x/length.
+            values[22 + a] = (1 - speed) * meta.x[a] / units::length;
             values[28 + a] = 0;
             Real C = 0;
             for (int k = 0; k < 5; ++k) {

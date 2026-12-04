@@ -8,6 +8,7 @@
 #include "z4c_hyperboloidal/point_rhs.hpp"
 #include "z4c_hyperboloidal/central_z4c_configuration.hpp"
 #include "z4c_hyperboloidal/spherical_reference_3d.hpp"
+#include "field_units.hpp"
 namespace nh=z4c_hyperboloidal;
 bool Position(int f) {return f<=6 || f==18 || (f>=22 && f<25);}
 int main(int argc,char **argv) {
@@ -20,7 +21,7 @@ int main(int argc,char **argv) {
   p.Validate();nh::mapped::Point map{};map.x[0]=r;
   for(int a=0;a<3;++a)map.J[a][a]=1;
   nh::CartesianChartJets base{};base[0].f=1;
-  nh::StationaryGaugeSource<Real> source{};source.alpha=(1+r*r)/2;
+  nh::StationaryGaugeSource<Real> source{};source.alpha=(1+r*r)/(2*nh::units::length);
   if(std::string(argv[5])=="wormhole") {
     nh::SphericalReference3D reference(p);base=reference.At(map.x);source=reference.source.At(r);
   } else if(std::string(argv[5])!="flat")throw std::runtime_error("unknown background");
@@ -28,9 +29,12 @@ int main(int argc,char **argv) {
   if(!(omega>0))throw std::runtime_error("principal symbol requires an interior point");
   const double direction[3]={std::cos(theta),std::sin(theta)*std::cos(phi),std::sin(theta)*std::sin(phi)};
   std::vector<int> fields;for(int f=0;f<nh::Fields::count;++f)if(nh::Fields::Independent(f))fields.push_back(f);
-  auto scale=[&](int f){return f==13 || f==14 ? omega : 1.;};
+  // Probe amplitude of field f: omega (length weight -1) for P and Theta, otherwise
+  // length^w, so each probe is the same physical perturbation in every unit convention.
+  // The matrix is a rate in units of 1/M0: matrix[M0=1] = matrix[M0=1/3]/3.
+  auto scale=[&](int f){return f==13 || f==14 ? omega : nh::test_units::Field(f);};
   const double frequency=std::stod(argv[8]);
-  auto fourier_scale=[&](int f){return Position(f) ? 1/frequency : scale(f);};
+  auto fourier_scale=[&](int f){return Position(f) ? scale(f)/frequency : scale(f);};
   double matrix[26][26]{},imaginary[26][26]{};
   for(int col=0;col<26;++col)for(int part=0;part<2;++part) {
     const int f=fields[col];nh::BulkPointResult rates[2];

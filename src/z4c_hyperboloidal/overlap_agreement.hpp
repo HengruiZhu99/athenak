@@ -13,6 +13,8 @@
 namespace z4c_hyperboloidal {
 class Z4cHyperboloidal;
 struct AgreementParameters {
+  // kappa is the penalty rate in units of 1/units::length; inner and taper_width are compact
+  // coordinate lengths.
   Real kappa=1, inner=0;
   Real taper_width=0.015;
 };
@@ -80,7 +82,7 @@ class OverlapAgreementPlan {
   DvceArray1D<Transpose> transpose_;
   DvceArray1D<int> fields_;
   DvceArray2D<Real> discrepancy_;
-  Real kappa_=0,rate_bound_=0;
+  Real kappa_=0,rate_bound_=0;  // rates (length weight -1)
   IndependentFields independent_;
 };
 }  // namespace z4c_hyperboloidal

@@ -1,3 +1,4 @@
+# units: M0 = 1 (times in M0)
 # Fresh fixed N12 through 3551 complete native Driver RK4 steps.
 # Prepared locally; no Aurora build or run is implied by this input.
 <job>
@@ -43,13 +44,14 @@ level = 1
 cfl_number = .2
 evolution = dynamic
 integrator = rk4_classical
-tlim = 2
+tlim = 6.0
 nlim = 3551
 ndiag = 1
-dt = 0.00046944203735617445
+dt = 0.0014083261120685234
 <problem>
 pgen_name = z4c_hyperboloidal_puncture
 <z4c_hyperboloidal>
+reference_mass = 1   # this deck is in units of M0; refused by a build in other units
 inner_z4c_radius_M = 20
 compact_slicing_end = .97
 outer_lapse_damping = .25
@@ -62,22 +64,22 @@ num_horizons = 1
 lmax = 12
 ntheta = 24
 flow_iterations_0 = 300
-flow_alpha_beta_const_0 = .1
+flow_alpha_beta_const_0 = 0.9
 initial_radius_0 = .02
-mass_tol_0 = 1e-10
-expansion_rms_tol_0 = 1e-3
+mass_tol_0 = 3e-10
+expansion_rms_tol_0 = 0.0003333333333333333
 center_x_0 = 0
 center_y_0 = 0
 center_z_0 = 0
 use_puncture_0 = -1
 npunct = 0
-start_time_0 = 0
-stop_time_0 = 2
+start_time_0 = 0.0
+stop_time_0 = 6.0
 <output1>
 file_type = hst
-dt = 0.16666666666666666
+dt = 0.5
 data_format = %.17e
 <output2>
 file_type = rst
-dt = 0.16666666666666666
+dt = 0.5
 single_file_per_rank = false

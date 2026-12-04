@@ -24,6 +24,7 @@
 #include "z4c_hyperboloidal/surface_exchange.hpp"
 #include "z4c_hyperboloidal/scri_quadrature.hpp"
 #include "z4c_hyperboloidal/scri_rate_diagnostic.hpp"
+#include "z4c_hyperboloidal/units.hpp"
 
 namespace hyp=z4c_hyperboloidal;
 namespace {
@@ -227,7 +228,15 @@ ScriOutput::ScriOutput(ParameterInput *pin,Mesh *pm,OutputParameters op)
   s.lmax=pin->GetOrAddInteger(op.block_name,"lmax",8);
   s.rate_diagnostics=pin->GetOrAddBoolean(op.block_name,"boundary_diagnostics",false);
   if(s.rate_diagnostics && !s.nodal)throw std::invalid_argument("boundary diagnostics require nodal output");
-  s.units=pin->GetOrAddString(op.block_name,"unit_description","geometric code units; c=G=1; physical mass scale unspecified");
+#ifdef Z4C_HYPERBOLOIDAL_LEGACY_UNITS
+  const std::string default_units="geometric code units; c=G=1; physical mass scale unspecified";
+#else
+  // Stored fields, their rates, time and every diagnostic array are in these units.
+  const std::string default_units=std::string("geometric units; c=G=1; time, length and mass in units of "
+      "the reference mass M0 (")+hyp::units::name+"); curvature radius of the reference slice L=3 M0; "
+      "compact coordinates dimensionless, scri at |x|=1; lapse_identity_terms 0:6 and 10 are multiplied by L^2";
+#endif
+  s.units=pin->GetOrAddString(op.block_name,"unit_description",default_units);
   if(!s.nodal && !s.modes)throw std::invalid_argument("scri output requires nodal or modes");
   if(s.modes && (s.lmax<0 || s.lmax>128))throw std::invalid_argument("scri lmax must lie in [0,128]");
   if(op.gid>=0 || op.slice1 || op.slice2 || op.slice3 || op.include_gzs)

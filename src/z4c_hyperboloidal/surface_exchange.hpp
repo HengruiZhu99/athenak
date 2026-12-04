@@ -149,6 +149,8 @@ class SurfaceExchange {
   const DvceArray1D<Term> &Terms() const {return terms_;}
   const bvals::MappedExchange &BulkExchange() const {return bulk_exchange_;}
   const bvals::MappedExchange &EdgeExchange() const {return surface_exchange_;}
+  // Largest shift-equation defect (length weight -2) and largest lapse residual in
+  // the legacy normalization (multiplied by units::length^2, dimensionless).
   Real MaxCompatibility() const {return max_compatibility_;}
   Real MaxClock() const {return max_clock_;}
   std::array<Real,ScriHistory::count> MeasureInvestigation();

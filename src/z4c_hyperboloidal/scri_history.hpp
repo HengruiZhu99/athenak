@@ -6,6 +6,19 @@
 namespace z4c_hyperboloidal {
 // Signed extrema are encoded as (-minimum, maximum) until the MPI_MAX reduction.
 // This preserves signs and handles ranks owning no scri points correctly.
+// Length weights (L=units::length; labels keep their L=1 spelling):
+//   s-1 = sqrt(chi Q)-1: 0.  z-pre, z-post, pen-z = d_t sqrt(chi Q): -1.
+//   c-orig, c-new, c-pre (lapse residual), I, Igeom, I-Igeom: legacy normalization,
+//     i.e. the weight -2 residual multiplied by L^2, hence 0.
+//   Bx..Bz (shift-equation defect): -2.  Th-n: -1.
+//   scalar-n = 2 P_n+Theta_n+6/L+3 N/L+2 L_Omega: -1.  N = d_n(chi Q): 0.
+//   L = Penrose Laplacian of Omega: -1.  P-t, Th-t, pen-P, pen-Th: -2.  pen-chi: -1.
+//   qx..qz (normal-derivative correction of the shift): -1.
+//   ell, source, src-ref: unused, zero.
+//   reg-Lam, reg-A: 0.  Pole numerators over the radial spacing: Nchi/h, NLam/h, NA/h -2;
+//     NP/h, NTh/h, Nalp/h -3; Nbet/h = |restoring (beta+x/L)|/h -3.
+//   pen-Lam, pen-A: -1.  Hess-bet (second x-derivatives of the shift lift): -1.
+//   Hess-alp: unused, zero.
 struct ScriHistory {
   enum Signed { s_error,z_before,z_after,clock_original,clock_modified,
     Bx,By,Bz,invariant,I_geom,I_difference,theta_n,scalar_normal,N,L,

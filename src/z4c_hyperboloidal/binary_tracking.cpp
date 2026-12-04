@@ -10,6 +10,7 @@
 #include "z4c/compact_object_tracker.hpp"
 #include "z4c_hyperboloidal/z4c_hyperboloidal.hpp"
 #include "z4c_hyperboloidal/mapped_halo.hpp"
+#include "z4c_hyperboloidal/units.hpp"
 namespace z4c_hyperboloidal {
 void Z4cHyperboloidal::RefineBinaryChi() {
   const Real threshold=pinput_->GetOrAddReal("z4c_amr","chi_min",.2);
@@ -96,7 +97,7 @@ void Z4cHyperboloidal::InitializeBinaryTracking() {
   for(int h=0;h<2;++h) {
     const auto suffix=std::to_string(h),prefix="co_"+suffix+"_";
     pinput_->GetOrAddString("z4c_hyperboloidal",prefix+"type","BH");
-    pinput_->GetOrAddReal("z4c_hyperboloidal",prefix+"mass",1./6.);
+    pinput_->GetOrAddReal("z4c_hyperboloidal",prefix+"mass",units::mass/2);
     for(int a=0;a<3;++a) {
       const std::string axis(1,"xyz"[a]);
       pinput_->GetOrAddReal("z4c_hyperboloidal",prefix+axis,
@@ -124,7 +125,7 @@ void Z4cHyperboloidal::InitializeBinaryTracking() {
       if(owned)for(int a=0;a<3;++a) {
         Real beta=0;for(std::size_t d=0;d<row.size();++d)
           beta+=row[d].weight*values(exchange.RequestOrdinals()[d],a);
-        v[a]=x[a]-beta; // stored beta+x -> physical dx/dt=-beta
+        v[a]=x[a]/units::length-beta; // stored beta+x/length -> physical dx/dt=-beta
       }
       return owned;
     });

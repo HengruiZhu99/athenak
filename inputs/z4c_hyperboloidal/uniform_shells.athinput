@@ -1,3 +1,4 @@
+# units: M0 = 1 (times in M0)
 # Self-contained N12 puncture with six uniform-base cubed-sphere patches.
 <mesh>
 nghost = 4
@@ -38,7 +39,7 @@ level = 1
 cfl_number = .2
 evolution = dynamic
 integrator = mrgark4
-tlim = 1
+tlim = 3.0
 nlim = 2
 ndiag = 1
 
@@ -46,3 +47,4 @@ ndiag = 1
 pgen_name = z4c_hyperboloidal_puncture
 
 <z4c_hyperboloidal>
+reference_mass = 1   # this deck is in units of M0; refused by a build in other units

@@ -78,7 +78,7 @@ struct SumShell {
     const auto point=points(q);const auto c=point.constraints;
     const auto cell=cells(q);const auto ref=reference(q);const Real w=weights(q);
     const Real dc=point.chi-ref[0].f;
-    const Real da=point.lapse-ref[18].f-(1+r*r)/2;
+    const Real da=point.lapse-ref[18].f-(1+r*r)/(2*units::length);
     Real db=0;for(int a=0;a<3;++a)db+=(state(cell.m,22+a,cell.k,cell.j,cell.i)-ref[22+a].f)*x[a]/r;
     const Real values[10]={1,c.hamiltonian*c.hamiltonian,c.momentum_physical_norm2,
       point.theta*point.theta,c.z4.z_physical_norm2,dc*dc,da*da,db*db,dc,da};
@@ -110,14 +110,14 @@ struct SumRadial {
     const auto ref=reference(q);
     Real br=0,rbr=0;
     if(r>0)for(int a=0;a<3;++a) {
-      br+=(state(cell.m,Fields::shift+a,cell.k,cell.j,cell.i)-x[a])*x[a]/r;
-      rbr+=(ref[Fields::shift+a].f-x[a])*x[a]/r;
+      br+=(state(cell.m,Fields::shift+a,cell.k,cell.j,cell.i)-x[a]/units::length)*x[a]/r;
+      rbr+=(ref[Fields::shift+a].f-x[a]/units::length)*x[a]/r;
     }
     // The last four are the same quantities for the stored reference state.
     const Real values[fields]={1,points(q).lapse,br,points(q).chi,
-                               state(cell.m,Fields::trace,cell.k,cell.j,cell.i)-3,
-                               ref[Fields::lapse].f+(1+r*r)/2,rbr,ref[Fields::chi].f,
-                               ref[Fields::trace].f-3};
+                               state(cell.m,Fields::trace,cell.k,cell.j,cell.i)-3/units::length,
+                               ref[Fields::lapse].f+(1+r*r)/(2*units::length),rbr,ref[Fields::chi].f,
+                               ref[Fields::trace].f-3/units::length};
     for(int f=0;f<fields;++f)out.sum[b*fields+f]+=w*values[f];
   }
 };
@@ -308,13 +308,25 @@ const FastFlow::Result &Diagnostics::FindHorizon() {
     pin_->GetOrAddInteger("fastflow","lmax",12);
     pin_->GetOrAddInteger("fastflow","ntheta",24);
     sampler_=std::make_unique<HorizonSampler>(pack_,module_);
+    // The sampler supplies the physical metric (length weight +2) and K_ij (+1) at compact
+    // coordinates, so areas and masses come out in units of M0. Dimensionful search
+    // defaults carry their power of units::length; the initial radius is a compact
+    // coordinate radius and is unchanged.
+    // FastFlow moves the coordinate radius by flow_alpha_beta_const times its flow function:
+    // the expansion H (weight -1), H |dF| ("standard", -2) or H |dF| sigma ("shear", 0).
+    const auto flow=pin_->GetOrAddString("fastflow","flow","standard");
+    const Real flow_scale=flow=="expansion" ? units::length
+        : flow=="shear" ? Real(1) : units::length2;
     for(int h=0;h<components;++h) {
       const std::string suffix="_"+std::to_string(h);
       pin_->GetOrAddInteger("fastflow","flow_iterations"+suffix,300);
-      pin_->GetOrAddReal("fastflow","flow_alpha_beta_const"+suffix,.1);
+      pin_->GetOrAddReal("fastflow","flow_alpha_beta_const"+suffix,.1*flow_scale);
       pin_->GetOrAddReal("fastflow","initial_radius"+suffix,components==1?.02:.009);
-      pin_->GetOrAddReal("fastflow","mass_tol"+suffix,1e-10);
-      pin_->GetOrAddReal("fastflow","expansion_rms_tol"+suffix,1e-3);
+      // Irreducible mass change per iteration (+1), expansion RMS (-1), and FastFlow's
+      // bound on the surface integral of the expansion (+1; its own default is 100).
+      pin_->GetOrAddReal("fastflow","mass_tol"+suffix,1e-10*units::length);
+      pin_->GetOrAddReal("fastflow","expansion_rms_tol"+suffix,1e-3/units::length);
+      pin_->GetOrAddReal("fastflow","hmean_tol"+suffix,100.*units::length);
       pin_->GetOrAddReal("fastflow","start_time"+suffix,0);
       pin_->GetOrAddReal("fastflow","stop_time"+suffix,std::numeric_limits<Real>::max());
       if(components==2) {
@@ -426,6 +438,7 @@ std::array<Real,10> Diagnostics::HistorySums() {
           // One row per history output: cycle, time, then for each of the 64 shells of width
           // 1/64 in compact radius the volume and the volume means of lapse, radial shift,
           // chi and K - 2 Theta, followed by the same four means of the reference state.
+          // Time in M0; lapse, shift and K - 2 Theta in 1/M0 (length weight -1).
           std::fprintf(file,"%d %.15e",pack_->pmesh->ncycle,pack_->pmesh->time);
           for (int b=0;b<SumRadial::bins;++b) {
             const Real volume=total[b*SumRadial::fields];
