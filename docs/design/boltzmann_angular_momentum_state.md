@@ -300,8 +300,28 @@ projection, because the converter needs exchanged ghosts of u and MeshRefinement
 on a multilevel mesh) is built only after the problem generator. The first RecvState (the driver's
 Synchronize) unpins v, and from then on v is recovered from u. In cartoon mode Driver::Initialize recomputes
 the constraints after Synchronize, so the initial output already reflects the recovered v.
-`InitializeRing` writes the unweighted projection the same way. boltzmann_flrw and the non-family (V1-V3) torus initialisers throw in K
-mode.
+`InitializeRing` writes the unweighted projection the same way. boltzmann_flrw throws in K mode.
+
+The impact-band files (V1-V3: density P(b) P(nu) with b = radius mu, radius = rho psi^2) are filled on the
+adaptive map and in the K state as well (2026-12-03; they threw before). On an adaptive map each bin takes
+its band from `MapEdges` and its sector from `SectorEdges`; the sector share sums `BinMass` over the periodic
+images -1, 0, 1 because a mapped sector need not lie inside one period of the launch half. The slope
+correction of the mean impact parameter uses the bin centres of the map. The K fill uses the exact weighted
+bin integral: `BinMass(..., weighted = true)` integrates |b| / radius = |mu| over the bin, and the node term is
+e rho psi4^1.5 * psi4^0.5 |rho_node| * radius * share_w / mass (the energy term with the bin's energy replaced
+by its |mu|-weighted share). On a uniform map in the energy state the statements are the original ones,
+unchanged in shape (an extra factor changes the FMA contraction on arm64), and the result is bit-identical
+to the base build (checked with the R = 12, J/M^2 = 0.8 file, `latitude = mu`, both histories). A band that
+crosses b = 0 (V2, e.g. J/M^2 = 0.5) needs `boltzmann/sign = both`.
+
+Radius-12 members of this family (launch radius 12 instead of 6, width 1.6, impact half-width 0.65, vertical
+half-width 0.10, M_ADM = 1; `momentum-map-tests/jcons/torus/make_torus.py`, nt = 192), loaded locally in the
+K state with adaptive latitude:
+
+| J/M^2 | file | photon_E (elliptic solve) | photon_Jz | map centre, width in mu |
+|---|---|---|---|---|
+| 0.8 | V1 | 0.933744 (0.93360) | 0.79998525, constant to 1e-15 over 2 steps | 0.062, 0.058 |
+| 0.5 | V2, sign = both | 0.931893 (0.9336), clip at mu = 0 of -5.1e-4 | 0.49997608 | 0.039, 0.057 |
 
 ### 2.4 Restart, history, outputs
 
