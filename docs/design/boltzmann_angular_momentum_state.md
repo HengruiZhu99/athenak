@@ -323,6 +323,21 @@ K state with adaptive latitude:
 | 0.8 | V1 | 0.933744 (0.93360) | 0.79998525, constant to 1e-15 over 2 steps | 0.062, 0.058 |
 | 0.5 | V2, sign = both | 0.931893 (0.9336), clip at mu = 0 of -5.1e-4 | 0.49997608 | 0.039, 0.057 |
 
+Evolution on StellarAI (deck `jcons/amr/torus12_h10gs.in`, tree `source-torus`, K state, adaptive latitude
+and longitude, npsi = 48, 2026-12-03/04; run dirs `runs/t12j{05,08,10}/narrow_jcons-h10gs`):
+
+| J/M^2 | outcome | first accepted surface | last state | J budget error before the find |
+|---|---|---|---|---|
+| 0.5 | collapse | t = 17.74 | t = 31.8: M_irr 0.900, M 0.942, a 0.564; then `invalid Boltzmann spatial metric` | 1.4e-15 |
+| 0.8 | collapse | t = 25.68 | t = 59.1: M_irr 0.797, M 0.942, a 0.902 (chain ended, not an abort) | 4.9e-15 |
+| 1.0 | no accepted surface to t = 57.8 | - | matter peak turns at rho = 0.3-0.6 (t = 25-30) and is at rho = 17 by t = 57.5 | 2.0e-14 |
+
+The matter peak before the find is 5-10 cells wide and 4-8 cells thick in the 0.8 run (1-4 x 1 for the 0.905
+member of the smooth ring family). The 0.8 horizon has 7.6-10 cells across its minimum radius for
+t = 26.0-26.4 (six searches) and M_irr dips from 0.729 to 0.677 at t = 27 before recovering. In the 1.0 run
+C-norm2 grows to 7.6e4 and the mesh goes to level 10-11 after t = 52 although the matter has left; cause
+not identified.
+
 ### 2.4 Restart, history, outputs
 
 * `<boltzmann_restart> conserved = angular_momentum`, written only in K mode; a missing key means energy;
