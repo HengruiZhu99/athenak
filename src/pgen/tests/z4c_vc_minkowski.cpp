@@ -43,6 +43,36 @@ void SetFlatSlice(MeshBlockPack *pack, Real hubble) {
   pack->pz4c->Z4cToADM(pack);
 }
 
+// problem/noise_amplitude (absent: none): a position-hashed perturbation of the even
+// scalars chi, Khat, Theta and alpha, identical for any block layout, for stability
+// tests of the axis closure.
+void AddNoise(MeshBlockPack *pack, ParameterInput *pin) {
+  if (pin->DoesParameterExist("problem", "noise_amplitude")) {
+    const Real amplitude = pin->GetReal("problem", "noise_amplitude");
+    auto state = pack->pz4c->u0;
+    const auto bounds = pack->pz4c->layout;
+    const auto sizes = pack->pmb->mb_size.d_view;
+    par_for(
+        "Minkowski noise", DevExeSpace(), 0, pack->nmb_thispack - 1, 0, bounds.n3 - 1, 0,
+        bounds.n2 - 1, 0, bounds.n1 - 1,
+        KOKKOS_LAMBDA(const int m, const int k, const int j, const int i) {
+          const Real rho = sizes(m).x1min + (i - bounds.is) * sizes(m).dx1;
+          const Real z = sizes(m).x2min + (j - bounds.js) * sizes(m).dx2;
+          const int fields[4] = {z4c::Z4c::I_Z4C_CHI, z4c::Z4c::I_Z4C_KHAT,
+                                 z4c::Z4c::I_Z4C_THETA, z4c::Z4c::I_Z4C_ALPHA};
+          for (int n = 0; n < 4; ++n) {
+            const Real phase = sin(12.9898 * fabs(rho) * 64 + 78.233 * z * 64 + 37.719 * n);
+            const Real hash = phase * 43758.5453;
+            state(m, fields[n], k, j, i) += amplitude * (2 * (hash - floor(hash)) - 1);
+          }
+        });
+    Kokkos::fence();
+    pack->pz4c->ApplyVertexAxisRegularity(pack->pz4c->u0, 0, "initial_data");
+    pack->pz4c->ReconstructAxisParityGhosts();
+    pack->pz4c->Z4cToADM(pack);
+  }
+}
+
 void SetInitialConstraints(MeshBlockPack *pack) {
   switch (pack->pz4c->opt.fd_stencil) {
     case 2:
@@ -69,6 +99,7 @@ void ProblemGenerator::Z4cVcMinkowski(ParameterInput *pin, const bool restart) {
   if (!pack->pz4c || !pack->padm || pack->ptmunu)
     Kokkos::abort("z4c_vc_minkowski requires vacuum Z4c and ADM");
   SetFlatSlice(pack, 0);
+  AddNoise(pack, pin);
   SetInitialConstraints(pack);
 }
 
@@ -114,6 +145,7 @@ void ProblemGenerator::BoltzmannPhotons(ParameterInput *pin, const bool restart)
     InitializeKerrPuncture(pmy_mesh_, pin, false);
   } else {
     SetFlatSlice(pack, H);
+    AddNoise(pack, pin);
   }
   if (flrw && photons->conserve_j)
     throw std::invalid_argument(

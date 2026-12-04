@@ -277,9 +277,10 @@ class DerivativeProvider<Cartesian3D, NGHOST> {
 //!
 //! Ordinary rho/z derivatives always use AthenaK's centered finite differences through
 //! exact parity ghosts. Native vertex-centered points at rho=0 use analytic SO(2) limits.
-//! At the first four positive-rho VC layers, quotient identities are evaluated through
-//! parity-compatible polynomial fits of the regular coefficients in s=rho^2. This avoids
-//! losing one power of h when a nominal O2/O4/O6 derivative error is divided by rho=O(h).
+//! At the first four positive-rho VC layers, the vector and tensor quotient identities are
+//! evaluated through parity-compatible polynomial fits of the regular coefficients in
+//! s=rho^2. This avoids losing one power of h when a nominal O2/O4/O6 derivative error
+//! is divided by rho=O(h). The scalar identity (1/rho) d_rho f is the plain quotient.
 //! Cell-centered points and VC points outside that bounded axis closure retain the bulk
 //! quotient formulas.
 template <int NGHOST>
@@ -334,9 +335,13 @@ class DerivativeProvider<CartoonSO2, NGHOST> {
     if (OnAxis()) {
       return ActiveSecond(RhoDirection(), RhoDirection(), field);
     }
-    if (NearAxisVertex()) {
-      return 2.0 * PhysicalRadialDerivative(VertexEvenFit(field));
-    }
+    // No polynomial fit in the near-axis layers here. For an even scalar the centred
+    // difference through the parity ghosts has an error that is odd in rho, so the
+    // quotient keeps the full order down to the first layer, with a truncation error
+    // continuous with the bulk. The three-node fit in s=rho^2 (nodes i-1, i, i+1) used
+    // until 2026-12-04 made this one operator differ layer by layer from the centred
+    // rho derivatives of the same fields, and with the telegraph lapse that gave a
+    // growing mode on the axis in flat space, at any time step (spec section 2.9).
     return ActiveFirst(RhoDirection(), field) / rho_;
   }
 
