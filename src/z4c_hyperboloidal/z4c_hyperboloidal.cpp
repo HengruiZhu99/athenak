@@ -110,6 +110,16 @@ Z4cHyperboloidal::Z4cHyperboloidal(MeshBlockPack *ppack, ParameterInput *pin)
   CentralZ4cConfiguration config;
   config.inner_z4c_radius_M=pin->GetOrAddReal("z4c_hyperboloidal","inner_z4c_radius_M",20);
   config.compact_slicing_end=pin->GetOrAddReal("z4c_hyperboloidal","compact_slicing_end",.97);
+  // Placement of the conformal-factor transition and of the inner/outer gauge blend, as
+  // fractions of the compact distance from the inner radius to scri. Defaults are unchanged.
+  config.omega_fraction=pin->GetOrAddReal("z4c_hyperboloidal","omega_fraction",
+                                          config.omega_fraction);
+  config.gauge_begin_fraction=pin->GetOrAddReal("z4c_hyperboloidal","gauge_begin_fraction",
+                                                config.gauge_begin_fraction);
+  config.gauge_end_fraction=pin->GetOrAddReal("z4c_hyperboloidal","gauge_end_fraction",
+                                              config.gauge_end_fraction);
+  config.restoration_end_fraction=pin->GetOrAddReal("z4c_hyperboloidal",
+      "restoration_end_fraction",config.restoration_end_fraction);
   parameters=config.Resolve().gauge;
   const auto policy=pin->GetOrAddString("z4c_hyperboloidal","residual_weight","origin_r2");
   if(policy=="regular_c6") {
