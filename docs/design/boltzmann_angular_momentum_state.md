@@ -657,6 +657,45 @@ not the alternatives: the recovery limiters (K state only) measure the angular a
 recovery, not the spatial truncation, and |grad E| h / E is first order, so it keeps asking on a ring
 edge that is already resolved to fourth order. Results in 4.1.
 
+### 2.9 Axis closure of the cartoon Z4c evolution (scalar quotient)
+
+Not part of the transport scheme, but found with it: the radius-12 runs (section 2.3) develop an oscillation
+on the symmetry axis in vacuum (z = 3-10 from t = 23.5, confined to the first four vertex layers, Hamiltonian
+constraint up to 2.5e4 pointwise), which the metric refinement criterion then chases to level 11.
+
+Cause (verified in flat space, 2026-12-04). The vertex-centred closure (`src/z4c/cartoon_derivatives.hpp`)
+evaluated the scalar identity d_y d_y f = (1/rho) d_rho f in layers 1-4 from a three-node polynomial fit in
+s = rho^2 (nodes i-1, i, i+1). With the telegraph lapse this has a growing mode confined to those layers.
+Test: Minkowski plus position-hashed noise of 1e-8 in chi, Khat, Theta, alpha (`problem/noise_amplitude`,
+opt-in, in `z4c_vc_minkowski` and `boltzmann_ring`), production gauge, `diss = 0.1`, SSPRK(10,4), rho in [0, 4],
+z in [-2, 2] periodic, dx = 1/16 (`momentum-map-tests/jcons/axis/mink.in`, `scan.sh`). Growth rate of
+sqrt(C-norm2) per unit time over t = 8-16:
+
+| variant | rate |
+|---|---|
+| production closure, dt/dx = 0.25, 0.125, 0.0625 | +0.57 (same at all three) |
+| `diss = 0.4` | -0.10 |
+| telegraph lapse off | -0.10 |
+| shift off; `damp_kappa1 = 0` | +0.58; +0.57 |
+| fits in 0 layers / 1 / 2 / 4 / 8 layers | -0.09 / +0.93 / +0.43 / +0.57 / +0.56 |
+| fit kept only in: scalar second | +0.56 |
+| fit kept only in: vector first, tensor first, vector divergence, vector second, vector mixed, tensor second, tensor mixed (each alone) | -0.10 each |
+| scalar quotient, all other fits kept (the fix) | -0.08 (C-norm2 5e-8 -> 3e-12 by t = 35) |
+
+The rate does not depend on the time step, so it is an instability of the spatial discretisation; in the
+production runs it is held near neutral only while dt/dx is about 0.5 (growth 1.0-1.1 per unit time there
+against 1.75-2.8 at dt/dx = 0.2-0.25). The mode is smooth along z and carries Khat, Theta and the traceless
+A (A_rhorho = A_phiphi = -A_zz/2 on the axis). A reduced linear model with only alpha, K and the telegraph
+field (`jcons/axis/telegraph_model.py`) is stable with either closure, so the mode needs the full system; it
+was not reduced further analytically.
+
+Fix: the plain quotient `ActiveFirst(rho, f) / rho` in all layers. For an even scalar the centred difference
+through the parity ghosts has an error odd in rho, so the quotient keeps the order. Measured on
+f = exp(-rho^2/2) cos(1.3 rho), error at layers 1-4, dx = 1/32: quotient +4.40e-6, +4.37e-6, +4.33e-6, +4.28e-6
+(4th order, continuous with the bulk); fit -1.1e-6, -5.5e-6, -1.3e-5, -2.3e-5. The fits of the vector and tensor
+quotients are unchanged. This changes the metric evolution of every vertex cartoon run. Energy-mode
+transport on a fixed metric is bit-identical to the base build (`bitid-base`, both histories).
+
 ## 3. Cost
 
 Removes the d = 4 flux pass (one of five) and the a[4] characteristic evaluations; the step bound loses the
