@@ -427,93 +427,116 @@ TaskStatus Boltzmann::FluxesFourth(Driver* driver, int stage) {
     const auto face_weights = (theta_faces || weighted_flux) && d == 2 ? lat_faces
                                                                        : DvceArray3D<Real>();
     const auto radial_weights = weighted_flux && d == 0 ? radial_faces : DvceArray3D<Real>();
-    Real clipped = 0, attempted = 0, at_pole = 0, at_axis = 0;
     const Real relax = cap_scale;
-    Kokkos::parallel_reduce(
-        "FV4 phase space flux",
-        Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>>(
-            {0, 0, b.js, b.is},
-            {blocks, count, b.je + (d == 1) + 1, b.ie + (d == 0) + 1}),
-        KOKKOS_LAMBDA(int m, int n, int j, int i, Real& cut, Real& all, Real& pole,
-                      Real& axis) {
-          PhaseCell p{i, j, n / sectors, n % sectors};
-          if ((d == 2 && p.band % hemisphere == 0) ||
-              (d == 0 && i == b.is && sz(m).x1min == 0)) {
-            out(m, n, 0, j, i) = 0;
-            return;
+    const bool record_diag = (stage == driver->nexp_stages);
+    const auto compute_flux = KOKKOS_LAMBDA(int m, int n, int j, int i, Real& cut_out,
+                                            Real& all_out, Real& pole_out, Real& axis_out) {
+      PhaseCell p{i, j, n / sectors, n % sectors};
+      if ((d == 2 && p.band % hemisphere == 0) ||
+          (d == 0 && i == b.is && sz(m).x1min == 0)) {
+        out(m, n, 0, j, i) = 0;
+        return;
+      }
+      if (d < 4 && p.Read(state, m, sectors) == 0 &&
+          p.Shift(d, -1, sectors).Read(state, m, sectors) == 0) {
+        out(m, n, 0, j, i) = 0;
+        return;
+      }
+      PhaseFace face{d, m, hemisphere, sectors, state, speed, face_weights};
+      if (mapped) face.jacobian = table;
+      if (radial_weights.extent(0) > 0) {
+        face.radial = radial_weights;
+        face.origin = static_cast<int>(sz(m).x1min / sz(m).dx1 + 0.5) - b.is;
+      }
+      const int first =
+          mapped ? static_cast<int>(table(m, map_slot::offset * bands + p.band, 0, j, i))
+                 : rules(p.band).offset;
+      Real value = latitude_product ? face.PolarFlux(p, first, product_weights)
+                                    : face.Product(p);
+      if (d < 4 || value < 0) {
+        PhaseCell donor =
+            (d < 4 && value > 0) ? p.Shift(d, -1, sectors) : p;
+        Real width = d == 0   ? sz(m).dx1
+                     : d == 1 ? sz(m).dx2
+                     : d == 2 ? dm
+                     : d == 3 ? dp
+                              : 1;
+        // Allocate one positive Euler budget across eight faces and the
+        // sink. The small equal share also permits a transverse flux at a
+        // velocity zero.
+        Real norm = donor.Read(inv, m, sectors);
+        Real share = norm == 0
+                         ? 1. / 9
+                         : (fabs(p.Read(speed, m, sectors)) * norm / width +
+                            (d < 2 ? space_floor : .02)) /
+                               normalization;
+        // A small unspent fraction keeps the Euler mass positive after
+        // rounding.
+        // Subnormal donors cannot represent a fractional outflow budget.
+        // Retain that mass until incoming flux restores normal precision.
+        Real mass = donor.Read(state, m, sectors);
+        if (multilevel && d < 2 &&
+            (donor.i < b.is || donor.i > b.ie || donor.j < b.js ||
+             donor.j > b.je)) {
+          const int side = 2 * d + (donor.i > b.ie || donor.j > b.je);
+          if (HasCoarserFace(neighbors, m, side, levels(m))) {
+            // Even if the two subface fluxes have opposite signs, their
+            // area-averaged outward part cannot exceed the parent's share.
+            const int ci = (donor.i - b.is + 2 * b.cis) / 2;
+            const int cj = (donor.j - b.js + 2 * b.cjs) / 2;
+            mass = parent(m, n, 0, cj, ci);
+            width *= 2;
+            share = reflux_share;
           }
-          if (d < 4 && p.Read(state, m, sectors) == 0 &&
-              p.Shift(d, -1, sectors).Read(state, m, sectors) == 0) {
-            out(m, n, 0, j, i) = 0;
-            return;
-          }
-          PhaseFace face{d, m, hemisphere, sectors, state, speed, face_weights};
-          if (mapped) face.jacobian = table;
-          if (radial_weights.extent(0) > 0) {
-            face.radial = radial_weights;
-            face.origin = static_cast<int>(sz(m).x1min / sz(m).dx1 + 0.5) - b.is;
-          }
-          const int first =
-              mapped ? static_cast<int>(table(m, map_slot::offset * bands + p.band, 0, j, i))
-                     : rules(p.band).offset;
-          Real value = latitude_product ? face.PolarFlux(p, first, product_weights)
-                                        : face.Product(p);
-          if (d < 4 || value < 0) {
-            PhaseCell donor =
-                (d < 4 && value > 0) ? p.Shift(d, -1, sectors) : p;
-            Real width = d == 0   ? sz(m).dx1
-                         : d == 1 ? sz(m).dx2
-                         : d == 2 ? dm
-                         : d == 3 ? dp
-                                  : 1;
-            // Allocate one positive Euler budget across eight faces and the
-            // sink. The small equal share also permits a transverse flux at a
-            // velocity zero.
-            Real norm = donor.Read(inv, m, sectors);
-            Real share = norm == 0
-                             ? 1. / 9
-                             : (fabs(p.Read(speed, m, sectors)) * norm / width +
-                                (d < 2 ? space_floor : .02)) /
-                                   normalization;
-            // A small unspent fraction keeps the Euler mass positive after
-            // rounding.
-            // Subnormal donors cannot represent a fractional outflow budget.
-            // Retain that mass until incoming flux restores normal precision.
-            Real mass = donor.Read(state, m, sectors);
-            if (multilevel && d < 2 &&
-                (donor.i < b.is || donor.i > b.ie || donor.j < b.js ||
-                 donor.j > b.je)) {
-              const int side = 2 * d + (donor.i > b.ie || donor.j > b.je);
-              if (HasCoarserFace(neighbors, m, side, levels(m))) {
-                // Even if the two subface fluxes have opposite signs, their
-                // area-averaged outward part cannot exceed the parent's share.
-                const int ci = (donor.i - b.is + 2 * b.cis) / 2;
-                const int cj = (donor.j - b.js + 2 * b.cjs) / 2;
-                mass = parent(m, n, 0, cj, ci);
-                width *= 2;
-                share = reflux_share;
-              }
-            }
-            const Real cap = mass < 16 * std::numeric_limits<Real>::min()
-                                 ? 0
-                                 : relax * (0.99 * share * (width / euler_dt)) * mass;
-            // Energy per unit time attempted and withheld, so that fast but
-            // nearly empty bins do not dominate the diagnostic.
-            all += fabs(value) / width;
-            const Real held = fmax(0., fabs(value) - cap) / width;
-            cut += held;
-            // Where the cap acts: within three bands of the momentum pole, and
-            // within unit coordinate radius of the symmetry axis.
-            if (donor.band % hemisphere >= hemisphere - 3) pole += held;
-            if (sz(m).x1min + (donor.i - b.is + 0.5) * sz(m).dx1 < 1) axis += held;
-            value = copysign(fmin(fabs(value), cap), value);
-          }
-          out(m, n, 0, j, i) = value;
-        }, clipped, attempted, at_pole, at_axis);
-    flux_pole[d] = at_pole;
-    flux_axis[d] = at_axis;
-    flux_clipped[d] = clipped;
-    flux_attempted[d] = attempted;
+        }
+        const Real cap = mass < 16 * std::numeric_limits<Real>::min()
+                             ? 0
+                             : relax * (0.99 * share * (width / euler_dt)) * mass;
+        if (record_diag) {
+          // Energy per unit time attempted and withheld, so that fast but
+          // nearly empty bins do not dominate the diagnostic.
+          all_out += fabs(value) / width;
+          const Real held = fmax(0., fabs(value) - cap) / width;
+          cut_out += held;
+          // Where the cap acts: within three bands of the momentum pole, and
+          // within unit coordinate radius of the symmetry axis.
+          if (donor.band % hemisphere >= hemisphere - 3) pole_out += held;
+          if (sz(m).x1min + (donor.i - b.is + 0.5) * sz(m).dx1 < 1) axis_out += held;
+        }
+        value = copysign(fmin(fabs(value), cap), value);
+      }
+      out(m, n, 0, j, i) = value;
+    };
+#ifdef KOKKOS_ENABLE_CUDA
+    const PhasePolicy flux_policy(
+        {0, 0, b.js, b.is},
+        {blocks, count, b.je + (d == 1) + 1, b.ie + (d == 0) + 1}, {1, 1, 4, 32});
+#else
+    const Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>> flux_policy(
+        {0, 0, b.js, b.is},
+        {blocks, count, b.je + (d == 1) + 1, b.ie + (d == 0) + 1});
+#endif
+    if (record_diag) {
+      Real clipped = 0, attempted = 0, at_pole = 0, at_axis = 0;
+      Kokkos::parallel_reduce(
+          "FV4 phase space flux", flux_policy,
+          KOKKOS_LAMBDA(int m, int n, int j, int i, Real& cut, Real& all, Real& pole,
+                        Real& axis) {
+            compute_flux(m, n, j, i, cut, all, pole, axis);
+          },
+          clipped, attempted, at_pole, at_axis);
+      flux_pole[d] = at_pole;
+      flux_axis[d] = at_axis;
+      flux_clipped[d] = clipped;
+      flux_attempted[d] = attempted;
+    } else {
+      Kokkos::parallel_for(
+          "FV4 phase space flux", flux_policy,
+          KOKKOS_LAMBDA(int m, int n, int j, int i) {
+            Real unused = 0;
+            compute_flux(m, n, j, i, unused, unused, unused, unused);
+          });
+    }
   }
   ReflectEquatorialFlux();
   return TaskStatus::complete;

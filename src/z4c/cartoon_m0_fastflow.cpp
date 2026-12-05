@@ -827,8 +827,29 @@ bool CartoonM0FastFlow::ShouldSearch(const int cycle, const Real time) const {
          (stop_time_ < 0.0 || time <= stop_time_);
 }
 
+struct NativeAdmScratch {
+  int capacity = 0;
+  Kokkos::View<CartoonMeridionalStencil*> stencils;
+  Kokkos::View<CartoonMeridionalStencil*>::HostMirror locations;
+  Kokkos::View<Real*[32], Kokkos::LayoutRight> values;
+  Kokkos::View<Real*[32], Kokkos::LayoutRight>::HostMirror host;
+
+  void Ensure(int count) {
+    if (count <= capacity) return;
+    const int cap = std::max(count, std::max(256, capacity * 2));
+    stencils = Kokkos::View<CartoonMeridionalStencil*>(
+        Kokkos::view_alloc(Kokkos::WithoutInitializing, "MOTS locations"), cap);
+    locations = Kokkos::create_mirror_view(stencils);
+    values = Kokkos::View<Real*[32], Kokkos::LayoutRight>(
+        Kokkos::view_alloc(Kokkos::WithoutInitializing, "MOTS geometry batch"), cap);
+    host = Kokkos::create_mirror_view(values);
+    capacity = cap;
+  }
+};
+
 namespace {
-std::vector<M0AdmSample> SampleNativeAdm(MeshBlockPack *pack_, const M0Locations &points) {
+std::vector<M0AdmSample> SampleNativeAdm(MeshBlockPack *pack_, const M0Locations &points,
+                                         NativeAdmScratch &scratch) {
   std::vector<M0AdmSample> result(points.size());
   const int count = points.size();
   if (count == 0) return result;
@@ -837,8 +858,11 @@ std::vector<M0AdmSample> SampleNativeAdm(MeshBlockPack *pack_, const M0Locations
   if (fd < 2 || fd > 4 || pack_->pmesh->mb_indcs.ng < fd - 1 || layout.nx1 < 3 ||
       layout.nx2 < 3)
     return result;
-  Kokkos::View<CartoonMeridionalStencil*> stencils("MOTS locations", count);
-  auto locations = Kokkos::create_mirror_view(stencils);
+  scratch.Ensure(count);
+  auto stencils = scratch.stencils;
+  auto locations = scratch.locations;
+  auto values = scratch.values;
+  auto host = scratch.host;
   for (int n = 0; n < count; ++n) {
     auto p = LocateNativeCartoonMeridionalPoint(pack_->pmesh, points[n][0], points[n][1]);
     if (p.valid && p.owner_rank == global_variable::my_rank) {
@@ -857,9 +881,9 @@ std::vector<M0AdmSample> SampleNativeAdm(MeshBlockPack *pack_, const M0Locations
     }
     locations(n) = p;
   }
-  Kokkos::deep_copy(stencils, locations);
-  Kokkos::View<Real**> values("MOTS geometry batch", count, 32);
-  Kokkos::deep_copy(values, 0.0);
+  const auto range = std::make_pair(0, count);
+  Kokkos::deep_copy(DevExeSpace(), Kokkos::subview(stencils, range),
+                    Kokkos::subview(locations, range));
   const auto metric = pack_->pz4c->adm.g_dd;
   const auto curvature = pack_->pz4c->adm.vK_dd;
   const auto size = pack_->pmb->mb_size.d_view;
@@ -868,7 +892,10 @@ std::vector<M0AdmSample> SampleNativeAdm(MeshBlockPack *pack_, const M0Locations
       "MOTS native cubic samples", Kokkos::RangePolicy<DevExeSpace>(0, count),
       KOKKOS_LAMBDA(const int n) {
         const auto s = stencils(n);
-        if (!s.valid || s.owner_rank != rank) return;
+        if (!s.valid || s.owner_rank != rank) {
+          for (int v = 0; v < 32; ++v) values(n, v) = 0;
+          return;
+        }
         Real wi[4], wj[4];
         for (int a = 0; a < 4; ++a) {
           wi[a] = wj[a] = 1;
@@ -879,49 +906,64 @@ std::vector<M0AdmSample> SampleNativeAdm(MeshBlockPack *pack_, const M0Locations
             }
         }
         const int map[3] = {0, 2, 1};
-        const Real inv[3] = {1 / size(s.local_block).dx1, 1 / size(s.local_block).dx2,
-                             1 / size(s.local_block).dx3};
+        const int m = s.local_block;
+        const Real inv[3] = {1 / size(m).dx1, 1 / size(m).dx2, 1 / size(m).dx3};
+        Real acc[30]{};
         for (int dj = 0; dj < 4; ++dj)
           for (int di = 0; di < 4; ++di) {
-            const int i = s.i0 + di, j = s.j0 + dj, m = s.local_block;
+            const int i = s.i0 + di, j = s.j0 + dj;
             const Real w = wi[di] * wj[dj];
-            for (int a = 0; a < 3; ++a)
-              for (int b = a; b < 3; ++b) {
-                const int v = PackedIndex(a, b), ca = map[a], cb = map[b];
-                values(n, v) += w * metric(m, ca, cb, s.k, j, i);
-                values(n, 6 + v) += w * curvature(m, ca, cb, s.k, j, i);
-                for (int d = 0; d < 3; ++d) {
-                  Real value = 0;
-                  if (fd == 2) {
-                    auto deriv = MakeVertexCenteredDerivativeProvider<CartoonSO2, 2>(
-                        inv, size, layout.nx1, layout.is, m, s.k, j, i);
-                    value = deriv.template TensorFirst<TensorVariance::all_lower>(
-                        map[d], ca, cb, metric);
-                  } else if (fd == 3) {
-                    auto deriv = MakeVertexCenteredDerivativeProvider<CartoonSO2, 3>(
-                        inv, size, layout.nx1, layout.is, m, s.k, j, i);
-                    value = deriv.template TensorFirst<TensorVariance::all_lower>(
-                        map[d], ca, cb, metric);
-                  } else {
-                    auto deriv = MakeVertexCenteredDerivativeProvider<CartoonSO2, 4>(
-                        inv, size, layout.nx1, layout.is, m, s.k, j, i);
-                    value = deriv.template TensorFirst<TensorVariance::all_lower>(
-                        map[d], ca, cb, metric);
-                  }
-                  values(n, 12 + 6 * d + v) += w * value;
+            if (fd == 2) {
+              auto deriv = MakeVertexCenteredDerivativeProvider<CartoonSO2, 2>(
+                  inv, size, layout.nx1, layout.is, m, s.k, j, i);
+              for (int a = 0; a < 3; ++a)
+                for (int b = a; b < 3; ++b) {
+                  const int v = PackedIndex(a, b), ca = map[a], cb = map[b];
+                  acc[v] += w * metric(m, ca, cb, s.k, j, i);
+                  acc[6 + v] += w * curvature(m, ca, cb, s.k, j, i);
+                  for (int d = 0; d < 3; ++d)
+                    acc[12 + 6 * d + v] +=
+                        w * deriv.template TensorFirst<TensorVariance::all_lower>(
+                                map[d], ca, cb, metric);
                 }
-              }
+            } else if (fd == 3) {
+              auto deriv = MakeVertexCenteredDerivativeProvider<CartoonSO2, 3>(
+                  inv, size, layout.nx1, layout.is, m, s.k, j, i);
+              for (int a = 0; a < 3; ++a)
+                for (int b = a; b < 3; ++b) {
+                  const int v = PackedIndex(a, b), ca = map[a], cb = map[b];
+                  acc[v] += w * metric(m, ca, cb, s.k, j, i);
+                  acc[6 + v] += w * curvature(m, ca, cb, s.k, j, i);
+                  for (int d = 0; d < 3; ++d)
+                    acc[12 + 6 * d + v] +=
+                        w * deriv.template TensorFirst<TensorVariance::all_lower>(
+                                map[d], ca, cb, metric);
+                }
+            } else {
+              auto deriv = MakeVertexCenteredDerivativeProvider<CartoonSO2, 4>(
+                  inv, size, layout.nx1, layout.is, m, s.k, j, i);
+              for (int a = 0; a < 3; ++a)
+                for (int b = a; b < 3; ++b) {
+                  const int v = PackedIndex(a, b), ca = map[a], cb = map[b];
+                  acc[v] += w * metric(m, ca, cb, s.k, j, i);
+                  acc[6 + v] += w * curvature(m, ca, cb, s.k, j, i);
+                  for (int d = 0; d < 3; ++d)
+                    acc[12 + 6 * d + v] +=
+                        w * deriv.template TensorFirst<TensorVariance::all_lower>(
+                                map[d], ca, cb, metric);
+                }
+            }
           }
+        for (int v = 0; v < 30; ++v) values(n, v) = acc[v];
         values(n, 30) = 1;
-        values(n, 31) = fmax(size(s.local_block).dx1, size(s.local_block).dx2);
+        values(n, 31) = fmax(size(m).dx1, size(m).dx2);
       });
-  auto host = Kokkos::create_mirror_view_and_copy(HostMemSpace(), values);
-  // Pack explicitly: device/host layouts need not have the same strides.
-  std::vector<Real> packed(count * 32);
-  for (int n = 0; n < count; ++n)
-    for (int v = 0; v < 32; ++v) packed[n * 32 + v] = host(n, v);
+  Kokkos::deep_copy(DevExeSpace(), Kokkos::subview(host, range, Kokkos::ALL),
+                    Kokkos::subview(values, range, Kokkos::ALL));
+  DevExeSpace().fence();
+  Real *packed = host.data();
 #if MPI_PARALLEL_ENABLED
-  MPI_Allreduce(MPI_IN_PLACE, packed.data(), count * 32, MPI_ATHENA_REAL, MPI_SUM,
+  MPI_Allreduce(MPI_IN_PLACE, packed, count * 32, MPI_ATHENA_REAL, MPI_SUM,
                 MPI_COMM_WORLD);
 #endif
   for (int n = 0; n < count; ++n) {
@@ -957,8 +999,10 @@ std::vector<M0AdmSample> CartoonM0FastFlow::SampleAdm(const M0Locations &locatio
 
 std::vector<M0AdmSample> CartoonM0FastFlow::SampleStoredAdm(const M0Locations &locations) const {
   if (pack_->pz4c->layout.centering == Z4cGridCentering::vertex &&
-      pin_->GetOrAddBoolean("fastflow", "cartoon_native_geometry", false))
-    return SampleNativeAdm(pack_, locations);
+      pin_->GetOrAddBoolean("fastflow", "cartoon_native_geometry", false)) {
+    if (!native_scratch_) native_scratch_ = std::make_unique<NativeAdmScratch>();
+    return SampleNativeAdm(pack_, locations, *native_scratch_);
+  }
   const int count = locations.size();
   std::vector<M0AdmSample> result(count);
   const int fd_stencil = pack_->z4c_symmetry.stencil_width;

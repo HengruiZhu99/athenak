@@ -647,33 +647,56 @@ TaskStatus Boltzmann::GeometryAndStress(Driver* driver, int stage) {
               RadialSourceStencil(i, b.is, b.ie, sizes(m).x1min / sizes(m).dx1);
         });
     const bool fallback = source_fallback;
-    Real replaced = 0, all = 0;
-    Kokkos::parallel_reduce(
-        "FV4 native vertex stress",
-        Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<3>>(
-            {0, v.js, v.is}, {last + 1, v.je + 1, v.ie + 1}),
-        KOKKOS_LAMBDA(int m, int j, int i, Real& lost, Real& total) {
-          const auto vertical = VerticalSourceStencil(j, b.js, b.je);
-          Real src[10];
-          const bool ok = ProjectSourceMoments(source_means, m, j, i, radial(m, i),
-                                               vertical, src, fallback);
-          total += fabs(src[6]);
-          if (!ok) lost += fabs(src[6]);
-          constexpr int sym[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
-          Real metric[3][3];
-          for (int a = 0; a < 3; ++a)
-            for (int c = 0; c < 3; ++c)
-              metric[a][c] =
-                  native(m, adm::ADM::I_ADM_GXX + sym[a][c], 0, j, i);
-          Frame frame{};
-          frame.Set(metric, cut.Inside(sizes(m).x1min + (i - v.is) * sizes(m).dx1,
-                                       sizes(m).x2min + (j - v.js) * sizes(m).dx2));
-          StoreVertexSource(src, frame, target, m, j, i,
-                            sizes(m).x1min == 0 && i == v.is);
-        },
-        replaced, all);
-    fallback_energy = replaced;
-    vertex_energy = all;
+    const bool record_src_diag = accepting_stress || stage == 0 ||
+                                 (driver != nullptr && stage == driver->nexp_stages);
+    const auto store_vertex = KOKKOS_LAMBDA(int m, int j, int i, Real& lost_out,
+                                            Real& total_out) {
+      const auto vertical = VerticalSourceStencil(j, b.js, b.je);
+      Real src[10];
+      const bool ok = ProjectSourceMoments(source_means, m, j, i, radial(m, i),
+                                           vertical, src, fallback);
+      if (record_src_diag) {
+        total_out += fabs(src[6]);
+        if (!ok) lost_out += fabs(src[6]);
+      }
+      constexpr int sym[3][3] = {{0, 1, 2}, {1, 3, 4}, {2, 4, 5}};
+      Real metric[3][3];
+      for (int a = 0; a < 3; ++a)
+        for (int c = 0; c < 3; ++c)
+          metric[a][c] =
+              native(m, adm::ADM::I_ADM_GXX + sym[a][c], 0, j, i);
+      Frame frame{};
+      frame.Set(metric, cut.Inside(sizes(m).x1min + (i - v.is) * sizes(m).dx1,
+                                   sizes(m).x2min + (j - v.js) * sizes(m).dx2));
+      StoreVertexSource(src, frame, target, m, j, i,
+                        sizes(m).x1min == 0 && i == v.is);
+    };
+#ifdef KOKKOS_ENABLE_CUDA
+    const Kokkos::MDRangePolicy<
+        DevExeSpace, Kokkos::Rank<3, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>
+        v_policy({0, v.js, v.is}, {last + 1, v.je + 1, v.ie + 1}, {1, 4, 32});
+#else
+    const Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<3>>
+        v_policy({0, v.js, v.is}, {last + 1, v.je + 1, v.ie + 1});
+#endif
+    if (record_src_diag) {
+      Real replaced = 0, all = 0;
+      Kokkos::parallel_reduce(
+          "FV4 native vertex stress", v_policy,
+          KOKKOS_LAMBDA(int m, int j, int i, Real& lost, Real& total) {
+            store_vertex(m, j, i, lost, total);
+          },
+          replaced, all);
+      fallback_energy = replaced;
+      vertex_energy = all;
+    } else {
+      Kokkos::parallel_for(
+          "FV4 native vertex stress", v_policy,
+          KOKKOS_LAMBDA(int m, int j, int i) {
+            Real unused = 0;
+            store_vertex(m, j, i, unused, unused);
+          });
+    }
   } else {
     par_for(
         "boltzmann vertex source", DevExeSpace(), 0, last, v.js, v.je, v.is,

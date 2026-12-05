@@ -8,6 +8,7 @@
 #include <array>
 #include <cstdio>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -114,6 +115,8 @@ Real M0SelectedCenterZ(const std::vector<M0CandidateSummary> &candidates,
                        const std::vector<int> &selected);
 
 //! Cartoon-only implementation composed by FastFlow; it is not a second public finder.
+struct NativeAdmScratch;
+
 class CartoonM0FastFlow {
  public:
   CartoonM0FastFlow(MeshBlockPack *pack, ParameterInput *pin, int horizon);
@@ -200,6 +203,7 @@ class CartoonM0FastFlow {
   Real last_search_time_ = 0.0;
   Real time_first_found_ = -1.0;
   FILE *output_ = nullptr;
+  mutable std::unique_ptr<NativeAdmScratch> native_scratch_;
 };
 
 }  // namespace z4c

@@ -142,13 +142,18 @@ TaskStatus Boltzmann::Update(Driver* driver, int stage) {
   const Real first_mu = mu_min;
   const Real cell_angle = 2 * M_PI * dm * dp *
       (pack->pmesh->mesh_bcs[BoundaryFace::inner_x2] == BoundaryFlag::reflect ? 2 : 1);
+  using CellPolicy = Kokkos::MDRangePolicy<DevExeSpace,
+      Kokkos::Rank<4, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>;
   if (stage == 1 && excise) {
     // Cells that entered the mask since the last step give up their content.
     Real removed = 0;
     Kokkos::parallel_reduce(
         "boltzmann excise new cells",
-        Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>>(
-            {0, 0, b.js, b.is}, {blocks, count, b.je + 1, b.ie + 1}),
+        CellPolicy({0, 0, b.js, b.is}, {blocks, count, b.je + 1, b.ie + 1}
+#ifdef KOKKOS_ENABLE_CUDA
+                   , {1, 1, 4, 32}
+#endif
+                   ),
         KOKKOS_LAMBDA(int m, int n, int j, int i, Real& sum) {
           const auto& s = sz(m);
           if (!cut.Inside(s.x1min + (i - b.is + 0.5) * s.dx1,
@@ -193,42 +198,87 @@ TaskStatus Boltzmann::Update(Driver* driver, int stage) {
   const int hemisphere = nmu_half;
   // Accumulate the three scalar diagnostics in one pass over the same RK state.
   // The rightmost cell index is contiguous in the radiation and flux views.
-  using CellPolicy = Kokkos::MDRangePolicy<DevExeSpace,
-      Kokkos::Rank<4, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>;
   Real energy_flux = 0, angular_flux = 0, source_work = 0;
-  Kokkos::parallel_reduce(
-      "boltzmann integrated sources and fluxes",
-      CellPolicy({0, 0, b.js, b.is}, {blocks, count, b.je + 1, b.ie + 1}, {1, 1, 4, 32}),
-      KOKKOS_LAMBDA(int m, int n, int j, int i, Real& energy, Real& angular, Real& src) {
-        const auto& s = sz(m);
-        if (!exact_j) src += q(m, n, 0, j, i) * s.dx1 * s.dx2;
-        Real fr = 0, ft = 0, fb = 0;
-        if (i == b.ie && flags(m, BoundaryFace::outer_x1) == BoundaryFlag::outflow)
-          fr = fx(m, n, 0, j, i + 1);
-        if (j == b.je && flags(m, BoundaryFace::outer_x2) == BoundaryFlag::outflow)
-          ft = fz(m, n, 0, j + 1, i);
-        if (j == b.js && flags(m, BoundaryFace::inner_x2) == BoundaryFlag::outflow)
-          fb = fz(m, n, 0, j, i);
-        const Real mu = mapped ? table(m, n / sectors, 0, j, i)
-                               : start + (n / sectors + 0.5) * dm;
-        if (exact_j) {
-          if (fr == 0 && ft == 0 && fb == 0) return;
-          const Real sign = angular_momentum::BandSign(n / sectors, hemisphere, start);
-          angular += sign * (fr * s.dx2 + (ft - fb) * s.dx1);
-          const Real a = fabs(mu);
-          if (fr != 0) fr /= a * faces(m, 0, j, i + 1).killing_norm;
-          if (ft != 0) ft /= a * faces(m, 1, j + 1, i).killing_norm;
-          if (fb != 0) fb /= a * faces(m, 1, j, i).killing_norm;
+  if (exact_j) {
+    // In K mode source_work is identically zero; only outer outflow faces contribute.
+    const auto hflags = pack->pmb->mb_bcs.h_view;
+    bool any_outflow = false;
+    for (int m = 0; m < blocks; ++m) {
+      if (hflags(m, BoundaryFace::outer_x1) == BoundaryFlag::outflow ||
+          hflags(m, BoundaryFace::outer_x2) == BoundaryFlag::outflow ||
+          hflags(m, BoundaryFace::inner_x2) == BoundaryFlag::outflow) {
+        any_outflow = true;
+        break;
+      }
+    }
+    if (any_outflow) {
+      const int nx1 = b.ie - b.is + 1, nx2 = b.je - b.js + 1;
+      const int perim = nx2 + 2 * nx1;  // outer_x1 strip, outer_x2 strip, inner_x2 strip
+      using PerimPolicy = Kokkos::MDRangePolicy<
+          DevExeSpace, Kokkos::Rank<3, Kokkos::Iterate::Right, Kokkos::Iterate::Right>>;
+      Kokkos::parallel_reduce(
+          "boltzmann integrated outflow fluxes",
+          PerimPolicy({0, 0, 0}, {blocks, count, perim}
+#ifdef KOKKOS_ENABLE_CUDA
+                      , {1, 4, 32}
+#endif
+                      ),
+          KOKKOS_LAMBDA(int m, int n, int idx, Real& energy, Real& angular) {
+            const auto& s = sz(m);
+            const int band = n / sectors;
+            const Real sign = angular_momentum::BandSign(band, hemisphere, start);
+            if (idx < nx2) {
+              if (flags(m, BoundaryFace::outer_x1) != BoundaryFlag::outflow) return;
+              const int j = b.js + idx, i = b.ie;
+              const Real fr = fx(m, n, 0, j, i + 1);
+              if (fr == 0) return;
+              const Real mu = mapped ? table(m, band, 0, j, i) : start + (band + 0.5) * dm;
+              angular += sign * fr * s.dx2;
+              energy += (fr / (fabs(mu) * faces(m, 0, j, i + 1).killing_norm)) * s.dx2;
+            } else if (idx < nx2 + nx1) {
+              if (flags(m, BoundaryFace::outer_x2) != BoundaryFlag::outflow) return;
+              const int i = b.is + (idx - nx2), j = b.je;
+              const Real ft = fz(m, n, 0, j + 1, i);
+              if (ft == 0) return;
+              const Real mu = mapped ? table(m, band, 0, j, i) : start + (band + 0.5) * dm;
+              angular += sign * ft * s.dx1;
+              energy += (ft / (fabs(mu) * faces(m, 1, j + 1, i).killing_norm)) * s.dx1;
+            } else {
+              if (flags(m, BoundaryFace::inner_x2) != BoundaryFlag::outflow) return;
+              const int i = b.is + (idx - nx2 - nx1), j = b.js;
+              const Real fb = fz(m, n, 0, j, i);
+              if (fb == 0) return;
+              const Real mu = mapped ? table(m, band, 0, j, i) : start + (band + 0.5) * dm;
+              angular -= sign * fb * s.dx1;
+              energy -= (fb / (fabs(mu) * faces(m, 1, j, i).killing_norm)) * s.dx1;
+            }
+          },
+          Kokkos::Sum<Real>(energy_flux), Kokkos::Sum<Real>(angular_flux));
+    }
+  } else {
+    Kokkos::parallel_reduce(
+        "boltzmann integrated sources and fluxes",
+        CellPolicy({0, 0, b.js, b.is}, {blocks, count, b.je + 1, b.ie + 1}, {1, 1, 4, 32}),
+        KOKKOS_LAMBDA(int m, int n, int j, int i, Real& energy, Real& angular, Real& src) {
+          const auto& s = sz(m);
+          src += q(m, n, 0, j, i) * s.dx1 * s.dx2;
+          Real fr = 0, ft = 0, fb = 0;
+          if (i == b.ie && flags(m, BoundaryFace::outer_x1) == BoundaryFlag::outflow)
+            fr = fx(m, n, 0, j, i + 1);
+          if (j == b.je && flags(m, BoundaryFace::outer_x2) == BoundaryFlag::outflow)
+            ft = fz(m, n, 0, j + 1, i);
+          if (j == b.js && flags(m, BoundaryFace::inner_x2) == BoundaryFlag::outflow)
+            fb = fz(m, n, 0, j, i);
+          const Real mu = mapped ? table(m, n / sectors, 0, j, i)
+                                 : start + (n / sectors + 0.5) * dm;
           energy += fr * s.dx2 + (ft - fb) * s.dx1;
-          return;
-        }
-        energy += fr * s.dx2 + (ft - fb) * s.dx1;
-        if (fr != 0) fr *= mu * faces(m, 0, j, i + 1).killing_norm;
-        if (ft != 0) ft *= mu * faces(m, 1, j + 1, i).killing_norm;
-        if (fb != 0) fb *= mu * faces(m, 1, j, i).killing_norm;
-        angular += fr * s.dx2 + (ft - fb) * s.dx1;
-      }, Kokkos::Sum<Real>(energy_flux), Kokkos::Sum<Real>(angular_flux),
-         Kokkos::Sum<Real>(source_work));
+          if (fr != 0) fr *= mu * faces(m, 0, j, i + 1).killing_norm;
+          if (ft != 0) ft *= mu * faces(m, 1, j + 1, i).killing_norm;
+          if (fb != 0) fb *= mu * faces(m, 1, j, i).killing_norm;
+          angular += fr * s.dx2 + (ft - fb) * s.dx1;
+        }, Kokkos::Sum<Real>(energy_flux), Kokkos::Sum<Real>(angular_flux),
+           Kokkos::Sum<Real>(source_work));
+  }
   const Real solid_angle = 2 * M_PI * dm * dp;
   escaped = g0 * escaped + g1 * budget_old[0] + dt * (copies * energy_flux * solid_angle);
   escaped_j = g0 * escaped_j + g1 * budget_old[1] + dt * (copies * angular_flux * solid_angle);
@@ -237,8 +287,11 @@ TaskStatus Boltzmann::Update(Driver* driver, int stage) {
     Real deposit = 0;
     Kokkos::parallel_reduce(
         "boltzmann excised deposit",
-        Kokkos::MDRangePolicy<DevExeSpace, Kokkos::Rank<4>>(
-            {0, 0, b.js, b.is}, {blocks, count, b.je + 1, b.ie + 1}),
+        CellPolicy({0, 0, b.js, b.is}, {blocks, count, b.je + 1, b.ie + 1}
+#ifdef KOKKOS_ENABLE_CUDA
+                   , {1, 1, 4, 32}
+#endif
+                   ),
         KOKKOS_LAMBDA(int m, int n, int j, int i, Real& sum) {
           const auto& s = sz(m);
           if (!signed_state || !cut.Inside(s.x1min + (i - b.is + 0.5) * s.dx1,
