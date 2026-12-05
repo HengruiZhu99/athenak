@@ -745,6 +745,9 @@ CartoonM0FastFlow::CartoonM0FastFlow(MeshBlockPack *pack, ParameterInput *pin,
       std::exit(EXIT_FAILURE);
     }
   }
+  if (pin->DoesParameterExist("fastflow", "cartoon_expansion_report_" + suffix)) {
+    expansion_report_ = pin->GetBoolean("fastflow", "cartoon_expansion_report_" + suffix);
+  }
   start_time_ = pin->GetOrAddReal("fastflow", "start_time_" + suffix, 0.0);
   stop_time_ = pin->GetOrAddReal("fastflow", "stop_time_" + suffix, -1.0);
   initial_radius_ = pin->GetOrAddReal("fastflow", "initial_radius_" + suffix, 1.0);
@@ -1371,6 +1374,113 @@ void CartoonM0FastFlow::Find(const int cycle, const Real time) {
         for (const Real c : inner.coefficients) std::fprintf(fp, " %.17e", c);
         std::fputc('\n', fp);
         std::fclose(fp);
+      }
+    }
+    if (expansion_report_ && !candidate.converged && candidate.area > 0 &&
+        (candidate.failure == "pointwise_expansion" ||
+         candidate.failure == "ingoing_expansion")) {
+      const bool do_summary =
+          expansion_report_count_ < 5 || candidate.direct_residual < 1.5e-3 ||
+          cycle % 10 == 0;
+      const bool do_profile =
+          (cycle % 20 == 0) ||
+          (!expansion_profile_low_dres_printed_ && candidate.direct_residual < 1.0e-3);
+      ++expansion_report_count_;
+      if (do_summary || do_profile) {
+        const auto &coeff = candidate.coefficients;
+        const int intervals = 2 * std::max(ntheta_, static_cast<int>(coeff.size()));
+        const Real cap = 1.e-4;
+        std::vector<Real> angles{0., kPi};
+        std::vector<const char *> kinds{"pole", "pole"};
+        for (const auto &point : GaussLegendre(ntheta_)) {
+          angles.push_back(std::acos(point.first));
+          kinds.push_back("GL");
+        }
+        for (int i = 0; i <= intervals; ++i) {
+          angles.push_back(cap + (kPi - 2 * cap) * i / intervals);
+          kinds.push_back("unif");
+        }
+        // Also append 17 evenly spaced profile angles in [0, pi/2] when printing profile.
+        const std::size_t n_val = angles.size();
+        if (do_profile) {
+          for (int i = 0; i <= 16; ++i) {
+            angles.push_back(0.5 * kPi * i / 16.0);
+            kinds.push_back("prof");
+          }
+        }
+        std::vector<std::array<Real, 3>> profiles;
+        M0Locations locations;
+        profiles.reserve(angles.size());
+        locations.reserve(angles.size());
+        bool ok = true;
+        for (const Real theta : angles) {
+          auto h = M0Node(theta, 0, coeff.size()).profile(coeff);
+          if (!(h[0] > 0) || !std::isfinite(h[0])) { ok = false; break; }
+          profiles.push_back(h);
+          locations.push_back(
+              {theta == kPi ? 0 : h[0] * std::sin(theta),
+               candidate.center_z + h[0] * std::cos(theta)});
+        }
+        if (ok) {
+          const auto adm = sample(locations);
+          if (global_variable::my_rank == 0) {
+            const Real area_r = 2.0 * candidate.irreducible_mass;
+            Real w_err = -1, w_th = 0, w_rho = 0, w_z = 0, w_h = 0, w_dx = 0;
+            Real w_exp = 0, w_scaled = 0, w_in = 0, w_scaled_in = 0;
+            const char *w_kind = "none";
+            Real gl_err = -1, gl_th = 0;
+            Real pole_err = -1, mid_err = -1, eq_err = -1;
+            int n_fail = 0;
+            for (std::size_t i = 0; i < n_val; ++i) {
+              const auto &h = profiles[i];
+              const auto p = EvaluateM0SurfacePoint(angles[i], h[0], h[1], h[2], adm[i]);
+              if (!p.valid) continue;
+              const Real length = std::max(area_r, h[0]);
+              const Real scaled = length * p.expansion;
+              const Real err = std::abs(scaled);
+              if (err > direct_tolerance_) ++n_fail;
+              if (err > w_err) {
+                w_err = err; w_th = angles[i]; w_kind = kinds[i];
+                w_rho = locations[i][0]; w_z = locations[i][1];
+                w_h = h[0]; w_dx = adm[i].spacing;
+                w_exp = p.expansion; w_scaled = scaled;
+                w_in = p.ingoing_expansion; w_scaled_in = length * p.ingoing_expansion;
+              }
+              if (kinds[i][0] == 'G' && err > gl_err) { gl_err = err; gl_th = angles[i]; }
+              if (angles[i] < 0.05 || angles[i] > kPi - 0.05) pole_err = std::max(pole_err, err);
+              else if (std::abs(angles[i] - 0.5 * kPi) < 0.05) eq_err = std::max(eq_err, err);
+              else mid_err = std::max(mid_err, err);
+            }
+            if (do_summary) {
+              std::printf(
+                  "EXPANSION_REPORT cycle=%d time=%.6f branch=%s fail=%s dres=%.4e area_r=%.5f "
+                  "Rmean=%.5f Rmin=%.5f tol=%.4e nfail=%d/%zu "
+                  "worst_deg=%.3f(%s) rho=%.5f z=%.5f h=%.5f dx=%.6f exp=%.4e scaled=%.4e "
+                  "in_exp=%.4e scaled_in=%.4e gl_max=%.4e(%.2fdeg) "
+                  "pole=%.4e mid=%.4e eq=%.4e\n",
+                  cycle, time, candidate.branch.c_str(), candidate.failure.c_str(),
+                  candidate.direct_residual, area_r, candidate.mean_radius,
+                  candidate.minimum_radius, direct_tolerance_, n_fail, n_val,
+                  w_th * 180.0 / kPi, w_kind, w_rho, w_z, w_h, w_dx, w_exp, w_scaled,
+                  w_in, w_scaled_in, gl_err, gl_th * 180.0 / kPi,
+                  pole_err, mid_err, eq_err);
+            }
+            if (do_profile) {
+              std::printf("EXPANSION_PROFILE cycle=%d time=%.6f dres=%.4e area_r=%.5f\n",
+                          cycle, time, candidate.direct_residual, area_r);
+              for (std::size_t i = n_val; i < angles.size(); ++i) {
+                const auto &h = profiles[i];
+                const auto p = EvaluateM0SurfacePoint(angles[i], h[0], h[1], h[2], adm[i]);
+                const Real length = std::max(area_r, h[0]);
+                std::printf("  th=%6.2fdeg h=%.5f rho=%.5f z=%.5f dx=%.6f exp=%+.4e scaled=%+.4e\n",
+                            angles[i] * 180.0 / kPi, h[0], locations[i][0], locations[i][1],
+                            adm[i].spacing, p.expansion, length * p.expansion);
+              }
+            }
+            std::fflush(stdout);
+          }
+          if (candidate.direct_residual < 1.0e-3) expansion_profile_low_dres_printed_ = true;
+        }
       }
     }
     candidates_.push_back(std::move(candidate));

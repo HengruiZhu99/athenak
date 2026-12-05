@@ -169,6 +169,9 @@ class CartoonM0FastFlow {
   // after the standard ones while the origin lapse is below fast_lapse_ (0: none). For
   // horizons much smaller than initial_radius, which the standard trials may not reach.
   int small_seeds_ = 0;
+  bool expansion_report_ = false;
+  int expansion_report_count_ = 0;
+  bool expansion_profile_low_dres_printed_ = false;
   Real last_origin_lapse_ = 1.0;
   Real start_time_;
   Real stop_time_;
