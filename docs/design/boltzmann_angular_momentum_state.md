@@ -803,6 +803,44 @@ of the rho and latitude reconstructions. Serial flat ring, K state, per-step wal
 reps, plain / weighted: N = 48, 12 x 24: 3.810, 3.797 / 3.807, 3.781 s; N = 24, 6 x 12: 0.3060, 0.3051 /
 0.3060, 0.3061 s. No measurable cost.
 
+GPU round-off-preserving pass (commit `3e0bfcaf0`, 2026-12-05): four changes preserving energy-mode
+bit-identity and K-mode behaviour to round-off: (1) `FluxesFourth` (`transport_fourth.cpp`) switches its
+4D CUDA `MDRangePolicy` from default `Iterate::Left` to coalesced `Iterate::Right` with tile `{1,1,4,32}`
+and runs `parallel_for` instead of `parallel_reduce` on intermediate RK stages (`1..nexp_stages-1`), where
+flux diagnostics are overwritten before `RingHistory`; (2) `CartoonM0FastFlow::SampleNativeAdm`
+(`cartoon_m0_fastflow.{hpp,cpp}`) reuses persistent device/host views (`WithoutInitializing`), zeros unused
+rows in-kernel, accumulates in registers, hoists `MakeVertexCenteredDerivativeProvider` outside the
+`(a,b,d)` loops, and calls `MPI_Allreduce` directly on the `LayoutRight` host mirror; (3) `FormEnergyState`
+(`angular_momentum.cpp`) adds explicit CUDA tile `{1,1,4,32}`; (4) `Update` (`transport.cpp`) and
+`GeometryAndStress` (`boltzmann.cpp`) restrict K-mode outflow flux reductions to 1-cell outflow boundary
+strips (skipping ranks with no outflow blocks), add coalesced CUDA tiles on excision reductions, and use
+`parallel_for` for `FV4 native vertex stress` on intermediate RK stages.
+
+Measured on StellarAI (8x B200, `gpu-test`, 30 cycles restarted from `t = 55.0`, `torus12_h10gl.in`,
+baseline `source-axis` job 78364 vs `source-perf` job 78377):
+
+| benchmark (30 cyc from t = 55.0) | baseline total / steady-state | `source-perf` total / steady-state | speedup (total / steady) | zc/s (base -> perf) |
+|---|---|---|---|---|
+| `0.925` L15 (223 blocks) | 19.56 s / 0.521 s/cyc | 12.98 s / 0.302 s/cyc | 1.51x / 1.72x | 1.404e5 -> 2.115e5 |
+| `0.9125` L10 (139 blocks) | 11.33 s / 0.336 s/cyc | 6.08 s / 0.174 s/cyc | 1.86x / 1.93x | 1.272e5 -> 2.370e5 |
+
+Synchronised Kokkos-Tools kernel profile (`KP_SYNC=1`, 20 cycles on `0.925` L15): summed kernel time fell
+from 15,342.7 ms (wall 19,000 ms) to 8,754.5 ms (wall 12,228 ms). Main reductions: `FV4 phase space flux`
+5,739.1 -> 2,153.8 ms (`FOR` 1,542.5 ms + final-stage `RED` 611.3 ms; 2.66x), `MOTS native cubic samples`
++ copies ~3,400 -> ~1,045 ms (3.25x), `boltzmann integrated outflow fluxes` 222.0 -> <44 ms. Remaining top
+kernels: `FV4 phase space flux` (2,153.8 ms, with final-stage `RED` at 5.46 ms/call vs `FOR` 1.53 ms/call),
+AMR comm/prolongation (`RecvBuff + ProlCC + ProlCCSame + SendBuff`, 1,082.3 ms), `MOTS` (1,045 ms),
+`RED: angular momentum energy` (806.0 ms, barely changed from 821 ms), `FOR: FV4 angular characteristics`
+(710.6 ms), `FOR: boltzmann cell moments` (468.2 ms).
+
+Verification of `3e0bfcaf0`: local energy mode is bit-for-bit identical to `runs/bitid-base`
+(`flat.user.hst`, `flat.z4c.user.hst`); local K mode preserves `max |dJ/J0| = 1.23e-15`. On the 8-GPU
+benchmarks (`base` vs `perf`): `0.9125` has 0 columns > 1e-14 in `torus.z4c.user.hst` and
+`torus.cartoon_m0_horizon_0.txt` (`label/acc_diff = 0`) and max relative diff 4.17e-16 in `torus.user.hst`;
+`0.925` has max relative diff 2.83e-16 in `torus.z4c.user.hst`, 1.85e-12 in `clip_mu` (`e_pos_n` differs by
+1 of 5.3M cells) in `torus.user.hst`, and `label/acc_diff = 0` in `horizon_0.txt` (1e-5 to 3e-5 relative
+diff on unconverged `iteration_limit` candidates).
+
 ## 4. Tests
 
 1. Flat space, fixed metric, torus ring, single and multi-rank, single level and two levels (static
