@@ -210,6 +210,16 @@ Z4c_AMR::Z4c_AMR(ParameterInput *pin) {
   int num_levels = pin->GetOrAddInteger("mesh_refinement", "num_levels", 1);
   max_ref_lev =
       pin->GetOrAddInteger("z4c_amr", "max_ref_lev", num_levels - 1);
+  if (pin->DoesParameterExist("z4c_amr", "lapse_log_gradient")) {
+    lapse_log_gradient = pin->GetReal("z4c_amr", "lapse_log_gradient");
+    lapse_gradient_floor = pin->GetOrAddReal("z4c_amr", "lapse_gradient_floor", 0.01);
+    if (!std::isfinite(lapse_log_gradient) || lapse_log_gradient < 0.0 ||
+        !std::isfinite(lapse_gradient_floor) || !(lapse_gradient_floor > 0.0)) {
+      std::cerr << "<z4c_amr>/lapse_log_gradient must be >= 0 and lapse_gradient_floor "
+                << "positive" << std::endl;
+      std::exit(EXIT_FAILURE);
+    }
+  }
   if ((method == Chi || method == dChi || method == ChiTE) &&
       (max_ref_lev < 0 || max_ref_lev >= num_levels)) {
     std::cout << "### FATAL ERROR in " << __FILE__ << " at line "
@@ -231,6 +241,77 @@ void Z4c_AMR::Refine(MeshBlockPack *pmy_pack) {
     RefineDchiMax(pmy_pack);
   }
   RefineRadii(pmy_pack);
+}
+
+void Z4c_AMR::RefineLapseScale(MeshBlockPack *pmbp) {
+  if (!(lapse_log_gradient > 0.0)) return;
+  Mesh *pmesh = pmbp->pmesh;
+  const int nmb = pmbp->nmb_thispack;
+  const int mbs = pmesh->gids_eachrank[global_variable::my_rank];
+  auto &refine_flag = pmesh->pmr->refine_flag;
+  const auto bounds = pmbp->pz4c->layout;
+  const int is = bounds.is, nx1 = bounds.ie - bounds.is + 1;
+  const int js = bounds.js, nx2 = bounds.je - bounds.js + 1;
+  const int ks = bounds.ks, nx3 = bounds.ke - bounds.ks + 1;
+  auto &u0 = pmbp->pz4c->u0;
+  const int I_Z4C_ALPHA = pmbp->pz4c->I_Z4C_ALPHA;
+  const auto sizes = pmbp->pmb->mb_size.d_view;
+  const bool masked = horizon_mask_scale > 0.0 &&
+      pmbp->z4c_symmetry.mode == Z4cSymmetryMode::cartoon_so2;
+  const HorizonMask horizon = BuildHorizonMask(
+      pmbp->z4c_restart_state.fastflow, masked ? horizon_mask_scale : 0.0);
+  const Real cell_offset = pmbp->pz4c->vertex_topology_plan != nullptr ? 0.0 : 0.5;
+  const Real lowest = lapse_gradient_floor;
+  DvceArray1D<Real> block_scale("Z4c lapse scale", nmb);
+  Kokkos::parallel_for(
+      "Z4c_AMR::LapseScale", Kokkos::RangePolicy<DevExeSpace>(0, nmb),
+      KOKKOS_LAMBDA(const int m) {
+        Real largest = 0.0;
+        for (int k = ks; k < ks + nx3; ++k) {
+          for (int j = js; j < js + nx2; ++j) {
+            for (int i = is; i < is + nx1; ++i) {
+              if (horizon.nsurface > 0 &&
+                  horizon.Inside(
+                      sizes(m).x1min + (i - is + cell_offset) * sizes(m).dx1,
+                      sizes(m).x2min + (j - js + cell_offset) * sizes(m).dx2)) continue;
+              const Real d1 = u0(m, I_Z4C_ALPHA, k, j, i + 1) - u0(m, I_Z4C_ALPHA, k, j, i - 1);
+              const Real d2 = u0(m, I_Z4C_ALPHA, k, j + 1, i) - u0(m, I_Z4C_ALPHA, k, j - 1, i);
+              const Real d3 = nx3 > 1 ?
+                  u0(m, I_Z4C_ALPHA, k + 1, j, i) - u0(m, I_Z4C_ALPHA, k - 1, j, i) : 0.0;
+              largest = fmax(largest, sqrt(d1 * d1 + d2 * d2 + d3 * d3) /
+                  (2.0 * fmax(u0(m, I_Z4C_ALPHA, k, j, i), lowest)));
+            }
+          }
+        }
+        block_scale(m) = largest;
+      });
+  const auto scale = Kokkos::create_mirror_view_and_copy(HostMemSpace(), block_scale);
+  refine_flag.template sync<HostMemSpace>();
+  Real largest = 0.0;
+  int count[2] = {0, 0};  // blocks asked to refine, blocks kept
+  for (int m = 0; m < nmb; ++m) {
+    const int level = pmesh->lloc_eachmb[m + mbs].level - pmesh->root_level;
+    int &flag = refine_flag.h_view(m + mbs);
+    largest = std::max(largest, scale(m));
+    if (scale(m) > lapse_log_gradient) {
+      flag = level < max_ref_lev ? 1 : std::max(flag, 0);
+      ++count[0];
+    } else if (scale(m) > 0.4 * lapse_log_gradient && level <= max_ref_lev) {
+      flag = std::max(flag, 0);
+      ++count[1];
+    }
+  }
+#if MPI_PARALLEL_ENABLED
+  MPI_Allreduce(MPI_IN_PLACE, &largest, 1, MPI_ATHENA_REAL, MPI_MAX, MPI_COMM_WORLD);
+  MPI_Allreduce(MPI_IN_PLACE, count, 2, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
+#endif
+  if (global_variable::my_rank == 0) {
+    std::cout << "LAPSE_REFINE time=" << std::scientific << std::setprecision(6)
+              << pmesh->time << " scale=" << largest << " threshold=" << lapse_log_gradient
+              << " refine=" << count[0] << " keep=" << count[1] << std::endl;
+  }
+  refine_flag.template modify<HostMemSpace>();
+  refine_flag.template sync<DevExeSpace>();
 }
 
 void Z4c_AMR::LimitByHorizonSize(MeshBlockPack *pmbp) {

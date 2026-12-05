@@ -113,6 +113,7 @@ void ProblemGenerator::BoltzmannPhotons(ParameterInput *pin, const bool restart)
     user_ref_func = [](MeshBlockPack *blocks) {
       if (!blocks->pboltzmann->refine_alone) blocks->pz4c->pamr->Refine(blocks);
       blocks->pboltzmann->FlagRefinement();
+      if (!blocks->pboltzmann->refine_alone) blocks->pz4c->pamr->RefineLapseScale(blocks);
       if (!blocks->pboltzmann->refine_alone) blocks->pz4c->pamr->LimitByHorizonSize(blocks);
     };
   else if (pmy_mesh_->adaptive && pack->pz4c &&
@@ -120,6 +121,7 @@ void ProblemGenerator::BoltzmannPhotons(ParameterInput *pin, const bool restart)
            pin->DoesParameterExist("z4c_amr", "method"))
     user_ref_func = [](MeshBlockPack *blocks) {
       blocks->pz4c->pamr->Refine(blocks);
+      blocks->pz4c->pamr->RefineLapseScale(blocks);
       blocks->pz4c->pamr->LimitByHorizonSize(blocks);
     };
   user_hist_func = boltzmann::RingHistory;

@@ -63,6 +63,9 @@ class Z4c_AMR {
   //! Last pass over the flags of every criterion: once a Cartoon horizon is accepted,
   //! cells need not be finer than its minimum radius / horizon_cells_max.
   void LimitByHorizonSize(MeshBlockPack *pmbp);
+  //! Lapse-scale pass (after every other criterion, before LimitByHorizonSize): see
+  //! lapse_log_gradient below. Does nothing when the key is absent.
+  void RefineLapseScale(MeshBlockPack *pmbp);
   void RefineTracker(MeshBlockPack *pmbp);      // Refine based on trackers
   void RefineChiMin(MeshBlockPack *pmbp);       // Refine based on min{chi}
   void RefineDchiMax(MeshBlockPack *pmbp);      // Refine based on max{dchi}
@@ -104,6 +107,14 @@ class Z4c_AMR {
   // refinement, so the levels above deep_level follow the size of the smallest structure
   // (about 1 / deep_log_gradient cells per scale length of chi) and stay unused when
   // that structure is already resolved at deep_level.
+  // Lapse-scale criterion (key lapse_log_gradient absent: off). With
+  // S = h |grad alpha| / max(alpha, lapse_gradient_floor) maximised over the block's points
+  // outside the horizon mask: a block refines while S > lapse_log_gradient (up to
+  // max_ref_lev) and is not released while S > 0.4 lapse_log_gradient, whatever the chi and
+  // photon criteria say. The chi gate above skips the chi < deep_chi_min core, so without
+  // this nothing follows a lapse well that narrows there before a horizon is accepted.
+  Real lapse_log_gradient = 0.0;
+  Real lapse_gradient_floor = 0.01;
   int deep_level = -1;
   Real deep_log_gradient = 0.2;
   Real deep_chi_min = 0.0625;

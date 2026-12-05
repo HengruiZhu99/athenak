@@ -657,6 +657,22 @@ not the alternatives: the recovery limiters (K state only) measure the angular a
 recovery, not the spatial truncation, and |grad E| h / E is first order, so it keeps asking on a ring
 edge that is already resolved to fourth order. Results in 4.1.
 
+Lapse-scale criterion, `<z4c_amr>/lapse_log_gradient = g` (opt-in, added 2026-12-04; `lapse_gradient_floor`,
+default 0.01). With S = h |grad alpha| / max(alpha, floor), maximised over the block's points outside
+`horizon_mask_scale` R(theta) of an accepted surface, a block refines while S > g (up to `max_ref_lev`) and
+is not released while S > 0.4 g. It runs after the chi and photon criteria and before the horizon size
+limits (`RefineLapseScale`), prints `LAPSE_REFINE time scale threshold refine keep` at each check, and does
+nothing when the key is absent (energy mode bit-identical: `bitid-lapse` against `bitid-base`).
+Why: the chi criterion above level `deep_level` ignores the chi < `deep_chi_min` core, the horizon floor
+needs an accepted surface, and the photon criterion follows the radiation only. In the radius-12 member
+J/M^2 = 0.925 (deck `torus12_h10gs.in`) the photon criterion took the centre to level 13 at t = 51.5; when
+the radiation left, the mesh fell back to level 11 while the lapse minimum went from 0.169 to 0.016 in a well
+2-4 cells wide, and the run aborted at t = 52.78 (`invalid Boltzmann spatial metric`, no accepted surface).
+Deck `torus12_h10gl.in` = `torus12_h10gs.in` + `lapse_log_gradient = 0.1` (10 cells per e-fold of the
+lapse) is the deck of the threshold search from 2026-12-04 on. Status: implemented, not yet verified on
+that member (rerun from the t = 50 restart file submitted; a restart file written before the key existed
+needs `-r <rst> -i <deck>` once).
+
 ### 2.9 Axis closure of the cartoon Z4c evolution (scalar quotient)
 
 Not part of the transport scheme, but found with it: the radius-12 runs (section 2.3) develop an oscillation
