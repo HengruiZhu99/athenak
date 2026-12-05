@@ -334,9 +334,37 @@ and longitude, npsi = 48, 2026-12-03/04; run dirs `runs/t12j{05,08,10}/narrow_jc
 
 The matter peak before the find is 5-10 cells wide and 4-8 cells thick in the 0.8 run (1-4 x 1 for the 0.905
 member of the smooth ring family). The 0.8 horizon has 7.6-10 cells across its minimum radius for
-t = 26.0-26.4 (six searches) and M_irr dips from 0.729 to 0.677 at t = 27 before recovering. In the 1.0 run
-C-norm2 grows to 7.6e4 and the mesh goes to level 10-11 after t = 52 although the matter has left; cause
-not identified.
+t = 26.0-26.4 (six searches) and M_irr dips from 0.729 to 0.677 at t = 27 before recovering (caused by the
+finder alternating between the outer and inner surfaces at t = 26.1-27.4, not an area decrease). In the 1.0
+run C-norm2 grows to 7.6e4 and the mesh goes to level 10-11 after t = 52 although the matter has left (cured
+by the axis closure fix in 2.9).
+
+Threshold search on StellarAI (tree `source-axis`, quad-section controller `momentum-map-tests/stellar/quad/quad.py`,
+2026-12-04/05; collapse = >= 3 accepted surfaces, integrated 10 M further; disperse = at t = 80 no accepted
+surface, min lapse > 0.4, centroid > 5 M):
+
+| J/M^2 | deck | outcome | verified numbers |
+|---|---|---|---|
+| 0.85, 0.90 | `torus12_h10gs.in` (`h10gax`) | collapse | 0.90 first accepted surface t = 56.8 |
+| 0.9125 | `torus12_h10gs.in` (`quad`) | collapse | first accepted surface t = 55.6253 (cycle 6380), M_irr = 0.31521, 145 accepted (rerun on `h10gl` queued) |
+| 0.91875 | `torus12_h10gl.in` (`quadl`) | undecided (running) | prev link reached t = 53.753, min lapse 1.63e-2, L15, dt 2.0e-5, 0 accepted (14,864 `pointwise_expansion`, min dres 1.83e-3, M_irr 0.276) |
+| 0.925 | `torus12_h10gl.in` (`quadl`) | undecided (running) | restarted from t = 50: t = 56.249, min lapse 3.58e-3, L15, dt 2.2e-5, 0 accepted (see 2.8 for `ingoing_expansion` diagnosis) |
+| 0.93125 | `torus12_h10gl.in` (`quadl`) | disperse | t = 80.0, min lapse 0.9173, centroid 27.26 M, 0 accepted |
+| 0.9375 | `torus12_h10gs.in` (`quad`) | disperse | t = 80.0, min lapse 0.9206, centroid 28.53 M, 0 accepted (rerun on `h10gl` queued) |
+| 0.95, 1.0 | `torus12_h10gs.in` (`h10gax`) | disperse | 1.0 to t = 80 cleanly, axis constraint < 1, max level 9 |
+
+Verified bracket as of 2026-12-05: 0.9125 (collapse, `h10gs`) to 0.93125 (disperse, `h10gl`).
+
+Horizon (TACC, aarch64 + 4 GB200/node) reproduction and strong scaling of J/M^2 = 0.9125 (`torus12_h10gs.in`,
+exact StellarAI `ring.adm`, verified via `momentum-map-tests/jcons/stellar/cmp_horizon.py`):
+* Reproduction (2 nodes = 8 GB200, `hzn-t12q0.9125000-repro` vs StellarAI 8 GPUs `t12q0.9125000-quad`): same
+  cycle counts throughout; first accepted surface at cycle 6380 on both (t = 55.625326 vs 55.625329, M_irr =
+  0.315207 vs 0.315206). `minLapse` agrees to 8.0e-13 for t < 20 and 1.3e-5 (rel 3.5e-4) for t = 55.5-60.5;
+  `M_irr` agrees to <= 3.4e-5 over t = 56-60.5; `photon_Jz` agrees to 4.4e-16 before horizon formation.
+* Scaling: Horizon 2-node (8 GB200) runs at 0.4801 s/cycle overall (4633 s for 9650 cycles to t = 65.96) vs
+  Horizon 1-node (4 GB200, `hzn-t12q0.9125000-repro1`) at 0.7396 s/cycle (7100 s for 9600 cycles to t = 65.75),
+  strong-scaling speed-up 1.54x. Per-cycle time on Horizon 2-node is ~13 % slower than StellarAI 8-GPU
+  (0.371-0.620 vs 0.322-0.559 s/cycle across matched time windows; StellarAI/Horizon ratio 0.86-0.93).
 
 ### 2.4 Restart, history, outputs
 
@@ -669,9 +697,33 @@ J/M^2 = 0.925 (deck `torus12_h10gs.in`) the photon criterion took the centre to 
 the radiation left, the mesh fell back to level 11 while the lapse minimum went from 0.169 to 0.016 in a well
 2-4 cells wide, and the run aborted at t = 52.78 (`invalid Boltzmann spatial metric`, no accepted surface).
 Deck `torus12_h10gl.in` = `torus12_h10gs.in` + `lapse_log_gradient = 0.1` (10 cells per e-fold of the
-lapse) is the deck of the threshold search from 2026-12-04 on. Status: implemented, not yet verified on
-that member (rerun from the t = 50 restart file submitted; a restart file written before the key existed
-needs `-r <rst> -i <deck>` once).
+lapse) is the deck of the threshold search from 2026-12-04 on. Status (verified 2026-12-05 on J/M^2 = 0.925
+restarted from t = 50 with `-r <rst> -i <deck>`): the lapse criterion prevented the t = 52.78 mesh-loss
+abort; the run passed t = 52.78 at levels 12-15 and reached t = 56.25 (min lapse 3.58e-3, `LAPSE_REFINE`
+scale 0.243 at t = 56.16). However, once any single origin block refines to level 14-15 (via `chi_truncation`
++ `deep_log_gradient = 0.1` or `lapse_log_gradient = 0.1`), `boltzmann/refine_axis_uniform = true` propagates
+that finest level to all lit axis blocks (44-88 blocks at L15 in 0.925, 56 in 0.91875), shrinking dt to
+2.0-2.2e-5 and forming a narrow axial refinement needle (`rho <= 0.0176` at L14).
+
+Diagnosis of persistent `pointwise_expansion` rejections on near-threshold members (`<fastflow>/cartoon_expansion_report_0`,
+opt-in diagnostic added 2026-12-05, energy mode bit-identical to `bitid-base`; tested on 0.9125 and 0.925
+restarted from t = 55.0 on StellarAI `gpu-test`):
+* Resolution across the candidate horizon is NOT under-resolved by the 10-cell rule (verified from `tmunu`
+  block geometry): 0.925 at t = 55.0 has L12 (`dx = 0.00195`) covering `rho <= 0.0703, z <= 0.352` (28.5 cells
+  across `R_eq = 0.0556`, up to 114 cells near the pole); 0.91875 at t = 52.5 has L11 (`dx = 0.00391`) covering
+  `rho <= 0.141, z <= 0.563` (30.6 cells across `R_eq = 0.1194`); 0.9125 at t = 55.0 has L10 (`dx = 0.00781`,
+  20.1 cells across `R_eq = 0.1569`).
+* In 0.925 over t = 55.10-55.20, **0 of 299** reported candidates (`lmax = 24, ntheta = 56`) and **0 of 150**
+  (`lmax = 40, ntheta = 96`) have negative `ingoing_expansion`: `in_exp = +6.9` to `+8.4` (`scaled_in = +2.2`
+  to `+2.7`). With `lmax = 40`, all 291/291 validation angles pass `pointwise_expansion` at t = 55.1083
+  (`dres = 2.00e-4`, max `|scaled| = 3.57e-3 < 6.0e-3`), and the candidate is immediately rejected for
+  `ingoing_expansion`. Thus the 0.925 candidate at t = 55.1-55.2 is NOT a future-trapped apparent horizon
+  (contrast 0.9125, where `in_exp` flips from `+3.95` at t = 55.156 to `-3.00` at t = 55.180 and `-3.14` at
+  acceptance t = 55.6253).
+* When `dres < 1e-3`, `pointwise_expansion` failures in both 0.9125 and 0.925 peak at the prolate pole
+  (`theta = 0` or `0.006 deg`, outside the Gauss-Legendre collocation nodes), amplified by the length ratio
+  `2 M_irr / R_mean = 3.7-5.1` used in `M0ExpansionFailure` relative to `R_mean` in `direct_residual`. Raising
+  `lmax` from 24 to 40 reduces `dres` by ~3.5x (`3.03e-4 -> 8.73e-5`) and polar overshoot by ~2x.
 
 ### 2.9 Axis closure of the cartoon Z4c evolution (scalar quotient)
 
@@ -710,7 +762,10 @@ through the parity ghosts has an error odd in rho, so the quotient keeps the ord
 f = exp(-rho^2/2) cos(1.3 rho), error at layers 1-4, dx = 1/32: quotient +4.40e-6, +4.37e-6, +4.33e-6, +4.28e-6
 (4th order, continuous with the bulk); fit -1.1e-6, -5.5e-6, -1.3e-5, -2.3e-5. The fits of the vector and tensor
 quotients are unchanged. This changes the metric evolution of every vertex cartoon run. Energy-mode
-transport on a fixed metric is bit-identical to the base build (`bitid-base`, both histories).
+transport on a fixed metric is bit-identical to the base build (`bitid-base`, both histories). Cluster
+verification on StellarAI (tree `source-axis`, tag `h10gax`, 2026-12-04): J/M^2 = 1.0 disperses cleanly to
+t = 80 with axis constraint < 1 and max level 9; 0.5 and 0.8 horizons are unchanged with exterior constraint
+norm < 0.4.
 
 ## 3. Cost
 
