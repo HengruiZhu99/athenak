@@ -573,7 +573,10 @@ void MultirateEvolution::Impl::BuildGraphAndLevels() {
       spherical[region] = std::max({spherical[region], radial_level + b.physical_level,
                                     required(b.gid)});
     }
-    // Raise only automatic spherical settings and declared Cartesian agreement members.
+    // Raise automatic spherical settings, declared Cartesian agreement members and, unless
+    // cartesian_balance = false, Cartesian blocks that would otherwise sit two time levels
+    // below a block they exchange with.
+    const bool cartesian_balance = pin->GetOrAddBoolean("multirate", "cartesian_balance", true);
     for (int iteration = 0; iteration < 64; ++iteration) {
       bool changed = false;
       int group = 0;
@@ -597,14 +600,23 @@ void MultirateEvolution::Impl::BuildGraphAndLevels() {
         }
       auto level = [&](int g) {
         const auto& b = blocks[g];
-        return b.cartesian ? (b.agreement_group >= 0 ? group : b.physical_level)
+        return b.cartesian ? (b.agreement_group >= 0
+                                  ? group : std::max(b.physical_level, b.temporal_floor))
                            : spherical[b.radial_region];
       };
       for (const auto& e : edges) {
         int a = e.first, b = e.second;
         if (level(a) > level(b)) std::swap(a, b);
-        if (level(b) > level(a) + 1 && !blocks[a].cartesian) {
+        if (level(b) <= level(a) + 1) continue;
+        if (!blocks[a].cartesian) {
           spherical[blocks[a].radial_region] = level(b) - 1;
+          changed = true;
+        } else if (cartesian_balance && blocks[a].agreement_group < 0) {
+          // The agreement group runs on its finest member's level, which can exceed the
+          // spatial level of its Cartesian neighbours by more than one once refinement
+          // reaches the overlap. Those neighbours take a finer time level; the spatial
+          // mesh is not changed.
+          blocks[a].temporal_floor = level(b) - 1;
           changed = true;
         }
       }
@@ -654,6 +666,7 @@ void MultirateEvolution::Impl::BuildGraphAndLevels() {
   if (global_variable::my_rank == 0)
     std::cout << "Multirate agreement participants=" << p.agreement_plan_->AgreementBlocks().size()
               << " Cartesian promotions=" << assignment.agreement_promotions.size()
+              << " balance promotions=" << assignment.balance_promotions.size()
               << " spherical levels=" << Csv(spherical) << "\n";
 }
 

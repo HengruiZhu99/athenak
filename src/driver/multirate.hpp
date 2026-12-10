@@ -124,18 +124,22 @@ struct BlockSpec {
   int radial_region = -1;
   int agreement_group = -1;
   int scri_group = -1;
+  int temporal_floor = 0;  // Cartesian only: lowest time level the caller's balancing allows
 };
 struct DependencyEdge { int first = -1, second = -1; };  // native block GIDs
 struct LevelAdjustment { int gid = -1, from = 0, to = 0; };
 struct LevelAssignment {
   std::vector<int> levels;  // follows input block order
   std::vector<LevelAdjustment> agreement_promotions;
+  std::vector<LevelAdjustment> balance_promotions;  // Cartesian blocks raised by temporal_floor
   int maximum_level = 0;
 };
 
 // Spherical levels are exact, one per radial region. A declared agreement
 // group may promote Cartesian members to its maximum level; it may not alter
 // explicit spherical assignments. Scri groups must have one common level.
+// A Cartesian block may be advanced on a finer time level than its spatial
+// level through temporal_floor; this function never raises a level by itself.
 // Edges must include every direct RHS/exchange dependency, not only face peers.
 LevelAssignment AssignLevels(const std::vector<BlockSpec> &blocks,
                              const std::vector<int> &spherical_levels,

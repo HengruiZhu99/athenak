@@ -144,6 +144,22 @@ void TestAssignment() {
   Throws([&] { mr::AssignLevels(inconsistent,{2,3},edges); }, "mixed scri closure levels accepted");
   auto duplicate = blocks; duplicate[1].gid = duplicate[0].gid;
   Throws([&] { mr::AssignLevels(duplicate,{2,3},edges); }, "duplicate block accepted");
+  // The production failure: the agreement group runs on level 3 once a level-3 Cartesian block
+  // joins it, and a Cartesian neighbour outside the group still has spatial level 1.
+  std::vector<mr::BlockSpec> reach{{7,true,0,-1,7,-1}, {9,true,3,-1,7,-1},
+      {28,true,1,-1,-1,-1}, {40,false,0,0,7,-1}};
+  const std::vector<mr::DependencyEdge> coupling{{7,9},{7,28},{9,40}};
+  Throws([&] { mr::AssignLevels(reach,{3},coupling); }, "Cartesian block two levels behind accepted");
+  reach[2].temporal_floor = 2;
+  const auto balanced = mr::AssignLevels(reach,{3},coupling);
+  Require(balanced.levels == std::vector<int>({3,3,2,3}), "temporal floor not applied");
+  Require(balanced.balance_promotions.size() == 1 && balanced.balance_promotions[0].gid == 28 &&
+      balanced.balance_promotions[0].from == 1 && balanced.balance_promotions[0].to == 2,
+      "Cartesian balance promotion not reported");
+  reach[2].temporal_floor = 1;
+  Throws([&] { mr::AssignLevels(reach,{3},coupling); }, "insufficient temporal floor accepted");
+  reach[2].temporal_floor = 0; reach[3].temporal_floor = 3;
+  Throws([&] { mr::AssignLevels(reach,{3},coupling); }, "temporal floor on a spherical block accepted");
 }
 
 double Exact(int q, double t) { return .2+.1*q+.15*std::sin((1.+.2*q)*t); }

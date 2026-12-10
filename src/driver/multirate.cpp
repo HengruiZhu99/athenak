@@ -207,7 +207,17 @@ LevelAssignment AssignLevels(const std::vector<BlockSpec> &blocks,
     if (!block.cartesian && (block.radial_region < 0 ||
         static_cast<std::size_t>(block.radial_region) >= spherical_levels.size()))
       throw std::invalid_argument(BlockName(block.gid)+" has no exact spherical time level");
-    result.levels.push_back(block.cartesian ? block.physical_level : spherical_levels[block.radial_region]);
+    if (block.temporal_floor != 0) {
+      CheckLevel(block.temporal_floor);
+      if (!block.cartesian)
+        throw std::invalid_argument(BlockName(block.gid)+" is spherical and cannot take a temporal floor");
+    }
+    int level = block.cartesian ? block.physical_level : spherical_levels[block.radial_region];
+    if (block.cartesian && block.temporal_floor > level) {
+      result.balance_promotions.push_back({block.gid, level, block.temporal_floor});
+      level = block.temporal_floor;
+    }
+    result.levels.push_back(level);
     if (block.agreement_group >= 0) agreements[block.agreement_group].push_back(i);
     if (block.scri_group >= 0) scri[block.scri_group].push_back(i);
   }
@@ -235,9 +245,18 @@ LevelAssignment AssignLevels(const std::vector<BlockSpec> &blocks,
     if (a == index.end() || b == index.end())
       throw std::invalid_argument("temporal dependency names an unknown block GID");
     const int la = result.levels[a->second], lb = result.levels[b->second];
-    if (std::abs(la-lb) > 1)
-      throw std::invalid_argument("temporal 2:1 violation: "+BlockName(edge.first)+" at level "+
-          std::to_string(la)+" couples to "+BlockName(edge.second)+" at level "+std::to_string(lb));
+    if (std::abs(la-lb) > 1) {
+      // Name the kind of each block: the repair differs for Cartesian and spherical members.
+      auto describe = [&](std::size_t i, int level) {
+        const auto &block = blocks[i];
+        return BlockName(block.gid)+" at level "+std::to_string(level)+" ("+
+            (block.cartesian ? "Cartesian, spatial level "+std::to_string(block.physical_level)
+                             : "spherical region "+std::to_string(block.radial_region))+
+            (block.agreement_group >= 0 ? ", agreement member)" : ")");
+      };
+      throw std::invalid_argument("temporal 2:1 violation: "+describe(a->second, la)+
+          " couples to "+describe(b->second, lb));
+    }
   }
   result.maximum_level = *std::max_element(result.levels.begin(), result.levels.end());
   return result;
